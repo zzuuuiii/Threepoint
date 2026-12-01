@@ -30,7 +30,7 @@ Threepoint sits in the menu bar and keeps an eye on your AI coding chats. You ca
 
 ## Install
 
-1. Download `Threepoint.zip` from [Releases](../../releases) and move `Threepoint.app` to *Applications*.
+1. Download `Threepoint.dmg` from [Releases](../../releases), open it and drag `Threepoint.app` to *Applications*.
 2. The app is not notarized. On first launch, right-click it and choose **Open**.
 3. Threepoint starts automatically when you log in. You can turn this off in the options (Option-click the icon).
 
@@ -52,7 +52,7 @@ Everything stays on your Mac. Threepoint makes no network requests. It reads the
 
 ```sh
 ./bauen.sh     # build, install locally and launch
-./paket.sh     # universal build as build/Threepoint.zip
+./paket.sh     # universal build as build/Threepoint.zip and build/Threepoint.dmg
 ```
 
 No Xcode project, just `swiftc` from the Command Line Tools.
