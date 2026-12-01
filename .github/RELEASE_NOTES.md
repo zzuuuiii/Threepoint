@@ -1,0 +1,4 @@
+- Built-in updater: checks for new releases and installs them from the menu.
+- Terminal sessions that were closed or crashed no longer stay stuck as running.
+- A finished terminal chat counts as seen once its terminal app is in front.
+- Hooks follow the app when it is moved and stay silent if it is removed.
