@@ -26,6 +26,8 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     private var zaehler = 0
     private var beobachter: [Beobachter] = []
     private var nachschauen: Timer?
+    /// Erinnerung: solange ein Chat dich braucht, alle 5 Minuten noch einmal anstupsen (ohne Ton)
+    private var erinnerung: Timer?
 
     // Menü (nur während es offen ist): je Chat ein kleines Symbol, das sich mitbewegt
     private var menueOffen = false
@@ -90,11 +92,20 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         neu.formIntersection(schluessel)
         gesehen.formIntersection(schluessel)
         vorher = Dictionary(chats.map { ($0.id, $0.zustand) }, uniquingKeysWith: { a, _ in a })
+        let warErstes = erstesLesen
         erstesLesen = false
 
         let ziel = aktion.map { Self.stand($0) } ?? (chats.filter { [.arbeitet].contains($0.zustand) }.map(Self.stand).max() ?? .ruhe)
         if ziel != morph.stand {
+            let braucht = Morph.stupsStaende.contains(ziel)
+            // Leiser Ton, wenn ein Chat dich neu braucht (2026-12-01), nicht schon beim Start der App
+            if braucht, !warErstes { NSSound(named: "Pop")?.play() }
             morph.setze(ziel)
+            erinnerung?.invalidate(); erinnerung = nil
+            if braucht {
+                let t = Timer(timeInterval: 300, repeats: true) { [weak self] _ in self?.morph.stupsen(); self?.taktPruefen() }
+                t.tolerance = 10; RunLoop.main.add(t, forMode: .common); erinnerung = t
+            }
             taktPruefen()
         }
         item.button?.toolTip = tooltip
@@ -107,7 +118,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         }.max { (Self.stand($0), $0.seit) < (Self.stand($1), $1.seit) }
     }
 
-    /// 2D-Hüpfen beim Denken und Schreiben, 3D-Drehung nur bei Werkzeugen
+    /// Laufband beim Denken und Schreiben, 3D-Drehung nur bei Werkzeugen
     static func stand(_ c: Chat) -> Stand {
         switch c.zustand {
         case .ruhe: .ruhe

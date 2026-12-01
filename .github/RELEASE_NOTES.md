@@ -1,4 +1,2 @@
-- Built-in updater: checks for new releases and installs them from the menu.
-- Terminal sessions that were closed or crashed no longer stay stuck as running.
-- A finished terminal chat counts as seen once its terminal app is in front.
-- Hooks follow the app when it is moved and stay silent if it is removed.
+- New shapes: thinking glides like a conveyor belt, *needs you* is a dot with a badge, *error* puts the dots in disarray, *limit* shows the dots running low.
+- When a chat needs you, the icon pops a few times with a soft sound, and reminds you again every five minutes.

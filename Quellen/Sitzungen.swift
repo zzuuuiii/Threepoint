@@ -33,7 +33,7 @@ enum TerminalSitzungen {
             if alt != "arbeitet" { s["zustand"] = "arbeitet"; if alt != "frage" { s["seit"] = jetzt } }
             s["taetigkeit"] = taetigkeit(j["tool_name"] as? String ?? "")
         case "PostToolUse":
-            // Werkzeug fertig, Claude denkt weiter: zurück zum Hüpfen
+            // Werkzeug fertig, Claude denkt weiter: zurück zum Laufband
             if alt != "arbeitet" { s["zustand"] = "arbeitet"; if alt != "frage" { s["seit"] = jetzt } }
             s["taetigkeit"] = "reasoning"
         case "Notification":

@@ -1,8 +1,8 @@
 import AppKit
 
 // Das Symbol besteht immer nur aus den drei Punkten (2026-11-30: keine fremden Zeichen).
-// Läuft nichts, steht ein grauer Punkt da. Nur das X bei Fehler bekommt zwei Punkte dazu. Beim Denken hüpfen sie wie in Claudes
-// Denk-Anzeige (vermessen: Takt 2 s, zwei Hüpfer je Punkt, dann Pause), bei Werkzeugen drehen sie sich
+// Läuft nichts, steht ein grauer Punkt da. Beim Denken gleiten die Punkte wie auf einem Laufband,
+// bei Werkzeugen drehen sie sich
 // wie ein Karussell. Danach stellen sie sich zu einer Figur auf. Feld 22 × 18 pt (so hoch wie die
 // Menüleisten-Symbole, etwas breiter, damit drei Punkte Platz haben), y nach unten, einfarbig.
 
@@ -24,13 +24,11 @@ struct Morph {
     static let radius: CGFloat = 2.35
     static let mitte = CGPoint(x: 11, y: 9)
     private static let linie: [CGFloat] = [4, 11, 18]
-    // Grundlinie nah an der Mitte, kleinerer Hub (2026-11-30: sprang zu weit)
-    private static let basis: CGFloat = 10.4, hub: CGFloat = 4.2
     /// Nichts läuft: ein grauer Punkt bleibt stehen. Fertig ist derselbe Punkt in Weiß,
     /// so wird aus „fertig“ nach dem Ansehen einfach wieder Ruhe, und beim Start teilt er sich in drei.
     static let punktRadius: CGFloat = 4.5   // so kräftig wie die übrigen Symbole (2026-11-30: war zu klein)
     private static var ruheFigur: [Punkt] { mitVerborgenen(Array(repeating: Punkt(p: mitte, r: punktRadius, a: 0.45), count: 3)) }
-    /// Höchstens fünf Punkte (das X bei Fehler braucht fünf); sonst warten zwei unsichtbar in der Mitte
+    /// Höchstens fünf Punkte (Platz für Figuren mit mehr Punkten); sonst warten zwei unsichtbar in der Mitte
     static let anzahl = 5
     private static func mitVerborgenen(_ q: [Punkt]) -> [Punkt] {
         q + Array(repeating: Punkt(p: mitte, r: 0, a: 0), count: anzahl - q.count)
@@ -42,13 +40,25 @@ struct Morph {
     /// Punkte nie stehen bleiben und neu anfahren (2026-11-30: sauber von einer in die andere)
     private var vorher: Vorher?
     static let uebergang: Double = 1.1
+    /// Braucht ein Chat dich (wartet, Fehler, Limit), ploppt die Figur dreimal kurz hintereinander auf, damit man es
+    /// auch aus dem Augenwinkel merkt (2026-12-01). Danach bleibt sie ruhig, bis wieder angestupst wird.
+    static let stupsStaende: Set<Stand> = [.wartet, .fehler, .limit]
+    private var stupsAb: Date?
+    private static let stupsMal = 3, stupsPlopp = 0.5, stupsTakt = 0.68
+    private static var stupsDauer: Double { Double(stupsMal - 1) * stupsTakt + stupsPlopp }
+
+    /// Noch einmal anstupsen (z. B. als Erinnerung, solange niemand reagiert)
+    mutating func stupsen(_ jetzt: Date = Date()) { if Self.stupsStaende.contains(stand) { stupsAb = jetzt } }
 
     mutating func setze(_ s: Stand, _ jetzt: Date = Date()) {
         guard s != stand else { return }
         var alt = self
         alt.kappen(jetzt)
+        alt.stupsAb = nil
         vorher = Vorher(alt)
         stand = s; seit = jetzt
+        // Erst hüpfen, wenn die Figur fast steht
+        stupsAb = Self.stupsStaende.contains(s) ? jetzt.addingTimeInterval(Self.uebergang - 0.1) : nil
     }
 
     /// Ältere Übergänge, die schon fertig sind, vergessen (sonst wächst die Kette bei schnellem Wechsel)
@@ -60,6 +70,7 @@ struct Morph {
     func takt(_ jetzt: Date = Date()) -> Double? {
         let t = jetzt.timeIntervalSince(seit)
         if vorher != nil, t < Self.uebergang { return 60 }
+        if let ab = stupsAb, jetzt.timeIntervalSince(ab) < Self.stupsDauer + 0.1 { return 60 }
         switch stand {
         case .denkt, .werkzeug: return 60
         case .wartet, .fehler: return t < 1.4 ? 60 : 30      // leises Atmen braucht weniger Bilder
@@ -77,23 +88,20 @@ struct Morph {
               r: max(0, l(a.r, b.r, form)), a: l(a.a, b.a, form), streck: max(0.3, l(a.streck, b.streck, form)))
     }
 
-    /// 2D nach Claudes Denk-Anzeige, aber ruhiger (2026-11-30: zu hektisch): Takt 2,8 s, zwei weiche
-    /// Hüpfer je Punkt (der zweite niedriger), versetzt, dann Pause; oben leicht gestreckt
-    private static func hupfen(_ t: Double) -> [Punkt] {
-        let c = t.truncatingRemainder(dividingBy: 2.8)
-        return mitVerborgenen((0..<3).map { i in
-            let l = c - Double(i) * 0.2
-            var h = 0.0
-            if l >= 0, l < 0.7 { h = sin(.pi * l / 0.7) } else if l >= 0.7, l < 1.3 { h = 0.6 * sin(.pi * (l - 0.7) / 0.6) }
-            let hh = CGFloat(h)
-            return Punkt(p: CGPoint(x: linie[i], y: basis - hh * hub), r: radius * (1 + 0.06 * hh), streck: 1 + 0.14 * hh)
+    /// Denken als Laufband (2026-12-01, vorher Hüpfen): die Punkte gleiten gleichmäßig nach rechts, am
+    /// Rand werden sie kleiner und blenden aus, links kommt der nächste herein
+    private static func laufband(_ t: Double) -> [Punkt] {
+        mitVerborgenen((0..<3).map { i in
+            let x = (t / 1.8 * 7 + Double(i) * 7).truncatingRemainder(dividingBy: 21) + 0.5
+            let rand = CGFloat(max(0, min(1, min(x - 0.5, 21.5 - x) / 4)))
+            return Punkt(p: CGPoint(x: CGFloat(x), y: mitte.y), r: radius * rand, a: rand)
         })
     }
 
     /// 3D: gleichmäßige Drehung um die senkrechte Achse, leicht von oben gesehen (eine Runde 3,8 s)
     private static func karussell(_ t: Double) -> [Punkt] {
         mitVerborgenen((0..<3).map { i in
-            // Beginnt genau dort, wo die Punkte in der Reihe stehen, damit der Wechsel vom Hüpfen ohne Sprung ist
+            // Beginnt genau dort, wo die Punkte in der Reihe stehen, damit der Wechsel aus der Reihe ohne Sprung ist
             let phi = Double([4, 0, 2][i]) * .pi / 3 + t / 3.8 * 2 * .pi
             let z = CGFloat(cos(phi)), k = (z + 1) / 2
             return Punkt(p: CGPoint(x: mitte.x + 8.08 * CGFloat(sin(phi)), y: mitte.y + 2 * z),
@@ -108,16 +116,19 @@ struct Morph {
         }
         switch s {
         case .ruhe: return ruheFigur
-        case .denkt: return hupfen(t)
+        case .denkt: return laufband(t)
         case .werkzeug: return karussell(t)
         // Fertig: die drei laufen zu einem weißen Punkt zusammen
         case .fertig: return mitVerborgenen(Array(repeating: Punkt(p: mitte, r: punktRadius), count: 3))
-        // Wartet auf dich: Dreieck mit der Spitze nach oben
-        case .wartet: return figur([(5.6, 12.8, 2.4, 1), (11, 3.6, 2.4, 1), (16.4, 12.8, 2.4, 1)])
-        // Fehler: aus drei werden fünf Punkte und bilden ein X
-        case .fehler: return figur([(5.4, 3.4, 2.15, 1), (11, 9, 2.15, 1), (16.6, 14.6, 2.15, 1), (16.6, 3.4, 2.15, 1), (5.4, 14.6, 2.15, 1)])
-        // Limit: zwei Punkte strecken sich zum Pause-Zeichen, der dritte verschwindet in der Mitte
-        case .limit: return figur([(7.2, 9, 3.0, 2.7), (11, 9, 0, 1), (14.8, 9, 3.0, 2.7)])
+        // Zeichen seit 2026-12-01 (aus Vorschlägen gewählt)
+        // Wartet auf dich: großer Punkt mit kleinem Kennzeichen oben rechts, wie eine Mitteilung
+        case .wartet: return figur([(10, 10, 4.2, 1), (17, 4.2, 2.1, 1), (11, 9, 0, 1)])
+        // Fehler: die drei geraten durcheinander
+        case .fehler: return figur([(4.6, 7.4, 2.35, 1), (11.2, 12.4, 2.1, 1), (17.4, 5.6, 1.9, 1)])
+        // Limit: leerlaufen, die Punkte werden nach rechts kleiner und blasser
+        case .limit:
+            return mitVerborgenen([Punkt(p: CGPoint(x: 4.5, y: 9), r: 2.7), Punkt(p: CGPoint(x: 11, y: 9), r: 2.0, a: 0.6),
+                                   Punkt(p: CGPoint(x: 17.5, y: 9), r: 1.35, a: 0.3)])
         }
     }
 
@@ -134,6 +145,17 @@ struct Morph {
                 q.p = CGPoint(x: Self.mitte.x + (q.p.x - Self.mitte.x) * s, y: Self.mitte.y + (q.p.y - Self.mitte.y) * s)
                 q.r *= s; q.a *= hell
                 return q
+            }
+        }
+        if let ab = stupsAb {
+            let u = jetzt.timeIntervalSince(ab)
+            // Dreimal kurz größer und zurück, mit kleiner Pause dazwischen
+            let i = (u / Self.stupsTakt).rounded(.down), v = u - i * Self.stupsTakt
+            if u >= 0, Int(i) < Self.stupsMal, v < Self.stupsPlopp {
+                let k = 1 + 0.28 * CGFloat(sin(.pi * v / Self.stupsPlopp))
+                ziel = ziel.map { q in var q = q
+                    q.p = CGPoint(x: Self.mitte.x + (q.p.x - Self.mitte.x) * k, y: Self.mitte.y + (q.p.y - Self.mitte.y) * k)
+                    q.r *= k; return q }
             }
         }
         // Jeder Punkt gleitet von seiner Stelle direkt in die nächste, weich und ohne Nachfedern, nie über

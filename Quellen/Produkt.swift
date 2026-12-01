@@ -83,7 +83,7 @@ enum Produkt {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let hintergrund = [NSColor(red: 0.23, green: 0.30, blue: 0.56, alpha: 1), NSColor(red: 0.08, green: 0.09, blue: 0.19, alpha: 1)]
 
-        // 1. Hero: Menüleiste mit hüpfenden Punkten, darunter groß das Symbol und der Name
+        // 1. Hero: Menüleiste mit gleitenden Punkten, darunter groß das Symbol und der Name
         bild(1440, 800, nach: dir.appendingPathComponent("hero.png")) { ctx in
             verlauf(ctx, CGRect(x: 0, y: 0, width: 1440, height: 800), hintergrund, start: CGPoint(x: 1200, y: 0), ende: CGPoint(x: 200, y: 800))
             let denkt = morph(.denkt)
@@ -96,9 +96,9 @@ enum Produkt {
 
         // 2. Alle Zustände
         let staende: [(Stand, String, String, Double)] = [
-            (.ruhe, "Idle", "nothing running", 0), (.denkt, "Thinking", "dots hop", 1.7), (.werkzeug, "Using a tool", "dots rotate", 0.5),
-            (.fertig, "Done", "one dot", 0), (.wartet, "Needs you", "triangle, breathing", 1.6), (.fehler, "Error", "five dots form an X", 1.6),
-            (.limit, "Limit reached", "pause", 0)]
+            (.ruhe, "Idle", "nothing running", 0), (.denkt, "Thinking", "dots glide by", 1.7), (.werkzeug, "Using a tool", "dots rotate", 0.5),
+            (.fertig, "Done", "one dot", 0), (.wartet, "Needs you", "dot with a badge", 1.6), (.fehler, "Error", "dots in disarray", 1.6),
+            (.limit, "Limit reached", "dots running low", 0)]
         bild(1440, 560, nach: dir.appendingPathComponent("states.png")) { ctx in
             ctx.setFillColor(NSColor(white: 0.07, alpha: 1).cgColor); ctx.fill(CGRect(x: 0, y: 0, width: 1440, height: 560))
             let spalte: CGFloat = 1440 / 7

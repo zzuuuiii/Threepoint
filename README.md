@@ -12,9 +12,10 @@
 
 Threepoint sits in the menu bar and keeps an eye on your AI coding chats. You can see at a glance whether something is still running, finished or waiting for you, without switching windows.
 
-- **Thinking:** the dots hop.
+- **Thinking:** the dots glide by like on a conveyor belt.
 - **Using a tool:** the dots rotate, like a small carousel.
 - **Done, needs you, error, limit:** the dots settle into a shape of their own.
+- **Needs you, error, limit:** the shape pops a few times with a soft sound, and again every five minutes until you react.
 - **Click:** if a chat needs you, you land right in it. Otherwise you get your three most recent chats with short names.
 
 ![All states](docs/states.png)
