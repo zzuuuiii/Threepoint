@@ -1,2 +1,3 @@
 - New shapes: thinking glides like a conveyor belt, *needs you* is a dot with a badge, *error* puts the dots in disarray, *limit* shows the dots running low.
 - When a chat needs you, the icon pops a few times with a soft sound, and reminds you again every five minutes.
+- Starts automatically at login (can be turned off in the options).

@@ -43,6 +43,11 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     private static func schluessel(_ c: Chat) -> String { "\(c.id)|\(Int(c.seit.timeIntervalSince1970))" }
 
     func start() {
+        // Autostart standardmäßig an (2026-12-01), aber nur beim ersten Start: wer es im Menü ausschaltet, bleibt dabei
+        if !UserDefaults.standard.bool(forKey: "autostartEingerichtet") {
+            try? SMAppService.mainApp.register()
+            UserDefaults.standard.set(true, forKey: "autostartEingerichtet")
+        }
         // Feste Breite: Symbol 18 × 15 plus Rand wie bei den anderen Symbolen
         item = NSStatusBar.system.statusItem(withLength: 26)
         if let b = item.button {

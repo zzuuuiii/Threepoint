@@ -32,6 +32,7 @@ Threepoint sits in the menu bar and keeps an eye on your AI coding chats. You ca
 
 1. Download `Threepoint.zip` from [Releases](../../releases) and move `Threepoint.app` to *Applications*.
 2. The app is not notarized. On first launch, right-click it and choose **Open**.
+3. Threepoint starts automatically when you log in. You can turn this off in the options (Option-click the icon).
 
 Requires macOS 15 or later, Apple silicon or Intel.
 
