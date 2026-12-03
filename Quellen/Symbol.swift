@@ -122,15 +122,18 @@ struct Morph {
         })
     }
 
-    /// 3D: Drehung um die senkrechte Achse, genau von vorn gesehen: die Punkte bleiben auf einer Höhe, die Tiefe
-    /// zeigen nur Größe und Helligkeit (2026-12-03: das Auf und Ab wirkte unnötig). Eine Runde in zwei Grundtakten.
+    /// 3D: Drehung um die senkrechte Achse, leicht von oben gesehen, deshalb liegt die Bahn etwas geneigt
+    /// (2026-12-03 bestätigt). Eine Runde in zwei Grundtakten.
     private static func karussell(_ t: Double) -> [Punkt] {
-        mitVerborgenen((0..<3).map { i in
+        let start: [Double] = [4, 0, 2]
+        return mitVerborgenen((0..<3).map { (i: Int) -> Punkt in
             // Beginnt dort, wo die Punkte in der Reihe stehen, damit der Wechsel aus der Reihe ohne Sprung ist
-            let phi = Double([4, 0, 2][i]) * .pi / 3 + t / (2 * takt) * 2 * .pi
-            let z = CGFloat(cos(phi)), k = (z + 1) / 2
-            return Punkt(p: CGPoint(x: mitte.x + 8.08 * CGFloat(sin(phi)), y: mitte.y),
-                         r: radius * (0.7 + 0.42 * k), a: 0.55 + 0.45 * k)
+            let phi: Double = start[i] * .pi / 3 + t / (2 * takt) * 2 * .pi
+            let z = CGFloat(cos(phi))
+            let k: CGFloat = (z + 1) / 2
+            let x: CGFloat = mitte.x + 8.08 * CGFloat(sin(phi))
+            let y: CGFloat = mitte.y + 2 * z
+            return Punkt(p: CGPoint(x: x, y: y), r: radius * (0.7 + 0.42 * k), a: 0.55 + 0.45 * k)
         })
     }
 
