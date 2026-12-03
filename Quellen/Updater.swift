@@ -2,13 +2,11 @@ import AppKit
 
 /// Kleiner Updater: sieht beim Start und einmal am Tag auf GitHub nach einem neueren Release, lädt es auf
 /// Wunsch, legt die alte App in den Papierkorb und startet die neue an derselben Stelle (die Hooks bleiben gültig).
-/// Das Repository ist privat, deshalb erst die öffentliche Schnittstelle und sonst die GitHub-CLI (`gh`),
-/// falls sie angemeldet ist.
 final class Updater {
     static let repo = "zzuuuiii/Threepoint"
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
-    struct Release { let version: String; let tag: String; let zip: URL? }
+    struct Release { let version: String; let zip: URL }
 
     /// Gefundenes neueres Release (nil = aktuell oder nicht prüfbar)
     private(set) var neu: Release?
@@ -22,10 +20,12 @@ final class Updater {
         t.tolerance = 3600; RunLoop.main.add(t, forMode: .common); timer = t
     }
 
-    func pruefen(fertig: ((Release?) -> Void)? = nil) {
+    /// erreicht: false, wenn GitHub nicht antwortete (offline o. Ä.)
+    func pruefen(fertig: ((Release?, _ erreicht: Bool) -> Void)? = nil) {
         DispatchQueue.global(qos: .utility).async {
-            let r = Self.neuestes().flatMap { Self.neuer($0.version, als: Self.version) ? $0 : nil }
-            DispatchQueue.main.async { self.neu = r; self.beiAenderung(); fertig?(r) }
+            let neuestes = Self.neuestes()
+            let r = neuestes.flatMap { Self.neuer($0.version, als: Self.version) ? $0 : nil }
+            DispatchQueue.main.async { self.neu = r; self.beiAenderung(); fertig?(r, neuestes != nil) }
         }
     }
 
@@ -60,21 +60,12 @@ final class Updater {
     }
 
     private static func neuestes() -> Release? {
-        // Öffentlich (falls das Repository einmal öffentlich wird)
-        if let u = URL(string: "https://api.github.com/repos/\(repo)/releases/latest"),
-           let d = laden(u), let r = lesen(d, oeffentlich: true) { return r }
-        // Privat: über die angemeldete GitHub-CLI
-        guard let gh, let d = try? ausfuehren(gh, ["api", "repos/\(repo)/releases/latest"]) else { return nil }
-        return lesen(d, oeffentlich: false)
-    }
-
-    private static func lesen(_ d: Data, oeffentlich: Bool) -> Release? {
-        guard let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              let tag = j["tag_name"] as? String, j["draft"] as? Bool != true, j["prerelease"] as? Bool != true else { return nil }
-        let asset = (j["assets"] as? [[String: Any]])?.first { $0["name"] as? String == "Threepoint.zip" }
-        let zip = oeffentlich ? (asset?["browser_download_url"] as? String).flatMap(URL.init(string:)) : nil
-        guard asset != nil else { return nil }
-        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, tag: tag, zip: zip)
+        guard let u = URL(string: "https://api.github.com/repos/\(repo)/releases/latest"), let d = laden(u),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let tag = j["tag_name"] as? String, j["draft"] as? Bool != true, j["prerelease"] as? Bool != true,
+              let asset = (j["assets"] as? [[String: Any]])?.first(where: { $0["name"] as? String == "Threepoint.zip" }),
+              let zip = (asset["browser_download_url"] as? String).flatMap(URL.init(string:)) else { return nil }
+        return Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, zip: zip)
     }
 
     private static func laden(_ u: URL) -> Data? {
@@ -88,11 +79,6 @@ final class Updater {
         }.resume()
         s.wait()
         return ergebnis
-    }
-
-    /// GUI-Apps kennen den Homebrew-Pfad nicht, deshalb die üblichen Orte direkt
-    private static var gh: String? {
-        ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     // MARK: Austauschen
@@ -122,14 +108,8 @@ final class Updater {
         defer { try? fm.removeItem(at: tmp) }   // eigener Temp-Ordner mit dem Download, kein Nutzerinhalt
 
         let zip = tmp.appendingPathComponent("Threepoint.zip")
-        if let u = r.zip {
-            guard let d = laden(u) else { throw Fehler("Download fehlgeschlagen.") }
-            try d.write(to: zip)
-        } else if let gh {
-            try ausfuehren(gh, ["release", "download", r.tag, "--repo", repo, "--pattern", "Threepoint.zip", "--dir", tmp.path])
-        } else {
-            throw Fehler("Das Repository ist privat. Für Updates muss die GitHub-CLI (gh) installiert und angemeldet sein.")
-        }
+        guard let d = laden(r.zip) else { throw Fehler("Download fehlgeschlagen.") }
+        try d.write(to: zip)
 
         let entpackt = tmp.appendingPathComponent("neu")
         try ausfuehren("/usr/bin/ditto", ["-x", "-k", zip.path, entpackt.path])

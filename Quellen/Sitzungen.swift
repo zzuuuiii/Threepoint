@@ -1,6 +1,6 @@
 import AppKit
 
-// Quellen außer T3 Code: Claude Code im Terminal (Hooks) und Codex CLI (Sitzungsdateien).
+// Quellen außer T3 Code: Claude Code im Terminal (Hooks) und weitere Agenten über ihre Sitzungsdateien.
 
 // MARK: Claude Code im Terminal (über Hooks in ~/.claude/settings.json)
 
@@ -115,7 +115,7 @@ enum TerminalSitzungen {
             default: return nil
             }
             var c = Chat(id: praefix + u.deletingPathExtension().lastPathComponent, titel: ordnerName,
-                         anbieter: .claude, zustand: z, seit: seit, limitBis: nil)
+                         anbieter: .claude, zustand: z, seit: seit)
             c.ungelesen = z != .arbeitet
             c.app = s["app"] as? String
             if z == .arbeitet {
@@ -124,6 +124,13 @@ enum TerminalSitzungen {
             }
             return c
         }
+    }
+
+    /// Hook-Datei einer Sitzung, roh
+    static func roh(_ sitzung: String) -> [String: Any]? {
+        guard sitzung.range(of: #"^[A-Za-z0-9-]+$"#, options: .regularExpression) != nil,
+              let d = try? Data(contentsOf: ordner.appendingPathComponent("\(sitzung).json")) else { return nil }
+        return try? JSONSerialization.jsonObject(with: d) as? [String: Any]
     }
 
     /// Terminal-App der Sitzung nach vorn holen
@@ -159,6 +166,13 @@ enum TerminalSitzungen {
         if !aktuell { einrichten(true) }
     }
 
+    /// Claude Code installiert (dann lohnt sich der Hinweis im Menü)
+    static var claudeInstalliert: Bool {
+        let h = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["\(h)/.local/bin/claude", "\(h)/.claude/local/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            .contains { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     static var eingerichtet: Bool {
         guard let d = try? Data(contentsOf: einstellungen),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
@@ -192,45 +206,123 @@ enum TerminalSitzungen {
     }
 }
 
-enum CodexSitzungen {
-    static let ordner = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/sessions")
-    static let praefix = "codex:"
-    static var vorhanden: Bool { FileManager.default.fileExists(atPath: ordner.path) }
+// MARK: Kommandozeilen-Agenten (über ihre Sitzungsdateien)
 
-    /// Eine Sitzung, in die gerade geschrieben wird, arbeitet; danach gilt sie 20 Minuten als fertig.
-    /// Ob Codex auf eine Freigabe wartet, steht nicht zuverlässig in der Datei (unbestätigt), daher nur diese zwei Zustände.
-    static func lesen() -> [Chat] {
-        let fm = FileManager.default, jetzt = Date()
-        // Nur die Tagesordner von heute und gestern (JJJJ/MM/TT)
-        let k = Calendar.current
-        let tage = [jetzt, jetzt.addingTimeInterval(-86400)].map { d -> URL in
-            let c = k.dateComponents([.year, .month, .day], from: d)
-            return ordner.appendingPathComponent(String(format: "%04d/%02d/%02d", c.year!, c.month!, c.day!))
-        }
-        var chats: [Chat] = []
-        for tag in tage {
-            guard let dateien = try? fm.contentsOfDirectory(at: tag, includingPropertiesForKeys: [.contentModificationDateKey, .creationDateKey]) else { continue }
-            for u in dateien where u.pathExtension == "jsonl" {
-                guard let r = try? u.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
-                      let m = r.contentModificationDate else { continue }
-                let alter = jetzt.timeIntervalSince(m)
-                guard alter < T3Daten.nachlauf else { continue }
-                var titel = "Codex"
-                if let h = try? FileHandle(forReadingFrom: u), let kopf = try? h.read(upToCount: 16_384) {
-                    try? h.close()
-                    if let erste = String(data: kopf, encoding: .utf8)?.split(separator: "\n").first,
-                       let j = try? JSONSerialization.jsonObject(with: Data(erste.utf8)) as? [String: Any],
-                       let cwd = ((j["payload"] as? [String: Any])?["cwd"] ?? j["cwd"]) as? String,
-                       let name = cwd.split(separator: "/").last { titel = String(name) }
-                }
-                let arbeitet = alter < 12
-                var c = Chat(id: praefix + u.deletingPathExtension().lastPathComponent, titel: titel, anbieter: .codex,
-                             zustand: arbeitet ? .arbeitet : .fertig, seit: arbeitet ? (r.creationDate ?? m) : m, limitBis: nil)
-                c.ungelesen = !arbeitet
-                c.app = "com.apple.Terminal"
-                chats.append(c)
+/// Viele Agenten schreiben während der Arbeit laufend in eine Sitzungsdatei. Wird gerade geschrieben, arbeitet
+/// der Chat; danach gilt er eine Weile als fertig. Nichts muss eingerichtet werden. Ob ein Agent auf eine Freigabe
+/// wartet, steht nicht verlässlich in den Dateien, daher nur diese zwei Zustände.
+enum DateiSitzungen {
+    struct Quelle {
+        let anbieter: Anbieter
+        let praefix: String
+        /// Ordner unter ~ und darunter die Pfadteile bis zur Sitzung, „*“ als Platzhalter
+        let wurzel: String
+        let muster: [String]
+        /// So lange nach der letzten Änderung gilt die Sitzung noch als arbeitend (Agenten schreiben nicht bei jedem Gedanken)
+        var ruhe: TimeInterval = 25
+        /// App, die beim Klick nach vorn kommt (sonst das Terminal)
+        var app: String? = nil
+    }
+
+    static let quellen: [Quelle] = [
+        // Codex CLI und Codex-App, ein Ordner je Tag (nur heute und gestern ansehen, siehe dateien())
+        Quelle(anbieter: .codex, praefix: "codex:", wurzel: ".codex/sessions", muster: ["*.jsonl"], ruhe: 12, app: "com.openai.codex"),
+        Quelle(anbieter: .gemini, praefix: "gemini:", wurzel: ".gemini/tmp", muster: ["*", "chats", "*.json"]),
+        Quelle(anbieter: .andere(name: "Antigravity"), praefix: "agy:", wurzel: ".gemini/antigravity/conversations", muster: ["*"]),
+        Quelle(anbieter: .andere(name: "Qwen Code"), praefix: "qwen:", wurzel: ".qwen/tmp", muster: ["*", "chats", "*.json"]),
+        Quelle(anbieter: .opencode, praefix: "opencode:", wurzel: ".local/share/opencode/storage/message", muster: ["*"]),
+        Quelle(anbieter: .copilot, praefix: "copilot:", wurzel: ".copilot/session-state", muster: ["*"]),
+        Quelle(anbieter: .cursor, praefix: "cursor:", wurzel: ".cursor/chats", muster: ["*", "*"]),
+        Quelle(anbieter: .andere(name: "Droid"), praefix: "droid:", wurzel: ".factory/sessions", muster: ["*"]),
+        Quelle(anbieter: .goose, praefix: "goose:", wurzel: ".local/share/goose/sessions", muster: ["*"]),
+    ]
+
+    static func quelle(_ id: String) -> Quelle? { quellen.first { id.hasPrefix($0.praefix) } }
+
+    /// Pfade passend zum Muster (kurze Ordnerlisten, keine tiefe Suche)
+    private static func dateien(_ q: Quelle, _ jetzt: Date) -> [URL] {
+        let fm = FileManager.default
+        var basis = [fm.homeDirectoryForCurrentUser.appendingPathComponent(q.wurzel)]
+        if q.anbieter == .codex {
+            let k = Calendar.current
+            basis = [jetzt, jetzt.addingTimeInterval(-86400)].map { d in
+                let c = k.dateComponents([.year, .month, .day], from: d)
+                return basis[0].appendingPathComponent(String(format: "%04d/%02d/%02d", c.year!, c.month!, c.day!))
             }
         }
-        return chats
+        var stufe = basis
+        for teil in q.muster {
+            if !teil.contains("*") { stufe = stufe.map { $0.appendingPathComponent(teil) }; continue }
+            stufe = stufe.flatMap { ordner -> [URL] in
+                ((try? fm.contentsOfDirectory(at: ordner, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
+                    .filter { fnmatch(teil, $0.lastPathComponent, 0) == 0 }
+            }
+        }
+        return stufe
+    }
+
+    /// Titel einmal je Sitzung aus dem Anfang der Datei (Arbeitsordner), sonst der Name des Agenten
+    private static var titel: [String: String] = [:]
+    private static func titel(_ u: URL, _ q: Quelle) -> String {
+        if let t = titel[u.path] { return t }
+        var t = q.anbieter.name
+        var datei = u
+        var istOrdner: ObjCBool = false
+        if FileManager.default.fileExists(atPath: u.path, isDirectory: &istOrdner), istOrdner.boolValue {
+            datei = (try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil))?.first { $0.pathExtension.hasPrefix("json") } ?? u
+        }
+        if let h = try? FileHandle(forReadingFrom: datei), let kopf = try? h.read(upToCount: 16_384) {
+            try? h.close()
+            let text = String(decoding: kopf, as: UTF8.self)
+            if let r = text.range(of: #""(cwd|projectPath|project_path|directory|workdir|workspace|workspaceRoot)"\s*:\s*"[^"]+""#, options: .regularExpression),
+               let pfad = text[r].split(separator: "\"").last, let name = pfad.split(separator: "/").last {
+                t = String(name)
+            }
+        }
+        titel[u.path] = t
+        return t
+    }
+
+    static func lesen() -> [Chat] {
+        let jetzt = Date()
+        var ergebnis: [String: Chat] = [:]
+        for q in quellen {
+            for u in dateien(q, jetzt) {
+                guard let m = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { continue }
+                let alter = jetzt.timeIntervalSince(m)
+                guard alter < T3Daten.nachlauf else { continue }
+                // Datenbanken schreiben nebenher in -wal/-shm: alles zu einer Sitzung zusammenfassen
+                var name = u.lastPathComponent
+                for endung in ["-wal", "-shm", "-journal"] where name.hasSuffix(endung) { name = String(name.dropLast(endung.count)) }
+                let haupt = u.deletingLastPathComponent().appendingPathComponent(name)
+                let id = q.praefix + (haupt.deletingPathExtension().lastPathComponent == "store" || haupt.lastPathComponent == "events.jsonl"
+                    ? haupt.deletingLastPathComponent().lastPathComponent : haupt.deletingPathExtension().lastPathComponent)
+                let arbeitet = alter < q.ruhe
+                if let alt = ergebnis[id], alt.seit >= m, alt.zustand == .arbeitet || !arbeitet { continue }
+                var c = Chat(id: id, titel: titel(haupt, q), anbieter: q.anbieter, zustand: arbeitet ? .arbeitet : .fertig, seit: m)
+                c.ungelesen = !arbeitet
+                ergebnis[id] = c
+            }
+        }
+        return Array(ergebnis.values)
+    }
+
+    static let terminals: Set<String> = ["com.mitchellh.ghostty", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
+                                         "com.github.wez.wezterm", "io.alacritty", "com.apple.Terminal"]
+
+    /// Angesehen, sobald die eigene App oder ein Terminal vorne ist
+    static func istVorn(_ id: String, _ vorn: String?) -> Bool {
+        guard let vorn, let q = quelle(id) else { return false }
+        return vorn == q.app || terminals.contains(vorn)
+    }
+
+    /// Die App der Sitzung nach vorn holen: eigene App (z. B. Codex), sonst das zuletzt benutzte Terminal
+    static func oeffnen(_ id: String) {
+        let ws = NSWorkspace.shared
+        if let b = quelle(id)?.app {
+            if let a = NSRunningApplication.runningApplications(withBundleIdentifier: b).first { a.activate(); return }
+        }
+        if let a = terminals.sorted().lazy.compactMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }).first { a.activate(); return }
+        if let u = ws.urlForApplication(withBundleIdentifier: "com.apple.Terminal") { ws.openApplication(at: u, configuration: .init()) }
     }
 }

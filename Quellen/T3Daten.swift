@@ -11,16 +11,6 @@ enum Zustand: Int, Comparable {
     }
     static func < (a: Zustand, b: Zustand) -> Bool { a.rang < b.rang }
 
-    var text: String {
-        switch self {
-        case .ruhe: "ruht"
-        case .fertig: "fertig"
-        case .arbeitet: "arbeitet"
-        case .limit: "Limit erreicht"
-        case .fehler: "Fehler"
-        case .frage: "wartet auf dich"
-        }
-    }
 }
 
 struct Chat {
@@ -29,7 +19,6 @@ struct Chat {
     let anbieter: Anbieter
     let zustand: Zustand
     let seit: Date          // Start des Laufs bzw. Ende
-    let limitBis: Date?     // nur bei .limit
     var schreibt = false    // Antworttext entsteht gerade
     var werkzeug = false    // ein Werkzeug läuft (Befehl, Datei, Suche, Unteragent)
     var taetigkeit: String? // Art des letzten Schritts aus T3 (z. B. command_execution), nur während er arbeitet
@@ -52,9 +41,6 @@ struct Chat {
         }
     }
 
-    /// Claudes Sprite wie auf claude.ai (Funktion für avatarState, Stand 2026-11-30):
-    /// vor dem ersten Text "thinking", während ein Werkzeug läuft "shimmer", beim Schreiben "writing".
-    var claudeArt: String { schreibt ? "writing" : werkzeug ? "shimmer" : "thinking" }
 }
 
 /// Liest den Zustand aller Chats nur lesend aus der Datenbank von T3 Code.
@@ -162,27 +148,6 @@ final class T3Daten {
         return ergebnis
     }
 
-    /// Letzte Antwort der KI in einem Chat, kurz und ohne Markdown (beim Darüberfahren)
-    func antwort(_ id: String) -> String? {
-        guard oeffnen() else { return nil }
-        let sql = """
-        SELECT json_extract(payload_json,'$.text') FROM orchestration_v2_projection_turn_items
-        WHERE thread_id = ?1 AND type = 'assistant_message' ORDER BY updated_at DESC LIMIT 1
-        """
-        var st: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_finalize(st) }
-        sqlite3_bind_text(st, 1, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-        guard sqlite3_step(st) == SQLITE_ROW, let t = sqlite3_column_text(st, 0) else { return nil }
-        var s = String(cString: t)
-        for z in ["**", "__", "`", "> [!NOTE]", "> [!WARNING]", "> [!IMPORTANT]", "> [!CAUTION]", "#"] { s = s.replacingOccurrences(of: z, with: "") }
-        s = s.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)   // Links: nur der Text
-        s = s.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
-            .map { $0.hasPrefix("- ") || $0.hasPrefix("> ") ? String($0.dropFirst(2)) : $0 }
-            .filter { !$0.isEmpty }.joined(separator: " ")
-        return s.isEmpty ? nil : String(s.prefix(240))
-    }
-
     /// So lange bleibt ein beendeter Chat (fertig, Fehler, Limit) sichtbar.
     static let nachlauf: TimeInterval = 20 * 60
 
@@ -223,7 +188,7 @@ final class T3Daten {
             let seit = zustand == .arbeitet ? (Self.datum(s(3)) ?? Self.datum(s(4)) ?? jetzt)
                 : zustand == .frage ? (Self.datum(s(12)) ?? jetzt) : (fertigAm ?? jetzt)
             var chat = Chat(id: s(0) ?? "", titel: s(6) ?? "Chat", anbieter: anbieter(s(1) ?? ""),
-                            zustand: zustand, seit: seit, limitBis: zustand == .limit ? limitBis : nil)
+                            zustand: zustand, seit: seit)
             let typ = s(11)
             chat.schreibt = typ == "assistant_message"
             chat.taetigkeit = typ
@@ -241,24 +206,28 @@ final class T3Daten {
     }
 }
 
-/// Meldet Änderungen an der Datenbank, statt ständig abzufragen.
+/// Meldet Änderungen an Dateien, statt ständig abzufragen.
 final class Beobachter {
     private var stream: FSEventStreamRef?
-    private let aktion: () -> Void
+    private let aktion: ([String]) -> Void
 
     private let nur: String?
-    init(pfad: String = T3Daten.ordner.path, nur: String? = "statev2.sqlite", _ aktion: @escaping () -> Void) {
+    convenience init(pfad: String = T3Daten.ordner.path, nur: String? = "statev2.sqlite", _ aktion: @escaping () -> Void) {
+        self.init(pfade: [pfad], nur: nur) { _ in aktion() }
+    }
+    /// Mit den geänderten Pfaden (z. B. welche Protokolle von Claude Code)
+    init(pfade: [String], nur: String?, latenz: Double = 0.25, _ aktion: @escaping ([String]) -> Void) {
         self.aktion = aktion
         self.nur = nur
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                        retain: nil, release: nil, copyDescription: nil)
         let cb: FSEventStreamCallback = { _, info, n, pfade, _, _ in
             let selbst = Unmanaged<Beobachter>.fromOpaque(info!).takeUnretainedValue()
-            let liste = unsafeBitCast(pfade, to: NSArray.self) as! [String]
-            if liste.prefix(n).contains(where: { selbst.nur.map($0.contains) ?? true }) { selbst.aktion() }
+            let liste = (unsafeBitCast(pfade, to: NSArray.self) as! [String]).prefix(n).filter { p in selbst.nur.map(p.contains) ?? true }
+            if !liste.isEmpty { selbst.aktion(Array(liste)) }
         }
-        stream = FSEventStreamCreate(nil, cb, &ctx, [pfad] as CFArray,
-                                     FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.25,
+        stream = FSEventStreamCreate(nil, cb, &ctx, pfade as CFArray,
+                                     FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latenz,
                                      UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes))
         FSEventStreamSetDispatchQueue(stream!, .main)
         FSEventStreamStart(stream!)

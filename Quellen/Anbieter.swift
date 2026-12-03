@@ -1,12 +1,10 @@
 import AppKit
 
-/// Ein Anbieter und seine Original-Animationen.
-/// Die Quelle steht bei jedem Fall, damit sie bei Updates der Anbieter nachgeprüft werden kann.
+/// Wer hinter einem Chat steckt. Der Name steht im Tooltip; gleiche Anbieter aus T3 und aus eigenen Dateien
+/// werden zusammengelegt, damit ein Chat nicht doppelt zählt.
 enum Anbieter: Hashable {
     case claude, codex, gemini, cursor, opencode, copilot, kiro, pi, grok, goose
-    case andere(name: String, logo: String)
-
-    static let alle: [Anbieter] = [.claude, .codex, .gemini, .cursor, .opencode, .copilot, .kiro, .pi, .grok, .goose]
+    case andere(name: String)
 
     /// T3 speichert pro Lauf die Instanz-ID (z. B. "claude-proxy"). Entscheidend ist ihr Treiber
     /// aus settings.json und bei ACP-Agenten die agentId.
@@ -19,9 +17,9 @@ enum Anbieter: Hashable {
         case "grok": return .grok
         case "kiro": return .kiro
         case "pi": return .pi
-        case "muse": return .andere(name: "Muse Code", logo: "muse")
-        case "fx": return .andere(name: "fx", logo: "fx")
-        case "antigravity": return .andere(name: "Antigravity", logo: "antigravity")
+        case "muse": return .andere(name: "Muse Code")
+        case "fx": return .andere(name: "fx")
+        case "antigravity": return .andere(name: "Antigravity")
         case "acpRegistry":
             let k = (agent ?? "").lowercased()
             if k.hasPrefix("gemini") { return .gemini }
@@ -34,16 +32,16 @@ enum Anbieter: Hashable {
             if k.hasPrefix("kiro") { return .kiro }
             if k.hasPrefix("pi") { return .pi }
             if k.hasPrefix("grok") { return .grok }
-            // Weitere Agenten aus der ACP-Registry (Devin, Cline, Amp, Droid …): Name lesbar, allgemeines ACP-Logo
+            // Weitere Agenten aus der ACP-Registry (Devin, Cline, Amp, Droid …): Name lesbar machen
             let name = (agent ?? "ACP").split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
-            return .andere(name: name, logo: "acpRegistry")
+            return .andere(name: name)
         default:
             // Unbekannter Treiber: am Namen erkennen
             let k = treiber.lowercased()
             if k.contains("claude") { return .claude }
             if k.contains("codex") { return .codex }
             if k.contains("gemini") { return .gemini }
-            return .andere(name: treiber, logo: "acpRegistry")
+            return .andere(name: treiber)
         }
     }
 
@@ -59,7 +57,7 @@ enum Anbieter: Hashable {
         case .pi: "Pi"
         case .grok: "Grok"
         case .goose: "Goose"
-        case .andere(let n, _): n
+        case .andere(let n): n
         }
     }
 }

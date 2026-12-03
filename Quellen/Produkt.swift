@@ -96,8 +96,8 @@ enum Produkt {
 
         // 2. Alle Zustände
         let staende: [(Stand, String, String, Double)] = [
-            (.ruhe, "Idle", "nothing running", 0), (.denkt, "Thinking", "dots glide by", 1.7), (.werkzeug, "Using a tool", "dots rotate", 0.5),
-            (.fertig, "Done", "one dot", 0), (.wartet, "Needs you", "dot with a badge", 1.6), (.fehler, "Error", "dots in disarray", 1.6),
+            (.ruhe, "Idle", "nothing running", 0), (.denkt, "Thinking", "a soft light sweeps through", 1.7), (.werkzeug, "Using a tool", "dots rotate", 0.5),
+            (.fertig, "Done", "dots merge into one", 0), (.wartet, "Needs you", "dot with a badge", 1.6), (.fehler, "Error", "dots in disarray", 1.6),
             (.limit, "Limit reached", "dots running low", 0)]
         bild(1440, 560, nach: dir.appendingPathComponent("states.png")) { ctx in
             ctx.setFillColor(NSColor(white: 0.07, alpha: 1).cgColor); ctx.fill(CGRect(x: 0, y: 0, width: 1440, height: 560))

@@ -1,33 +1,57 @@
 import AppKit
+import IOKit.pwr_mgt
 import ServiceManagement
 
-// Threepoint: drei Punkte in der Menüleiste zeigen, was die KI-Chats tun (T3 Code, Claude Code im
-// Terminal, Codex CLI). Reine Anzeige: Läuft nichts, steht ein grauer Punkt da. Ein Klick führt direkt zu dem Chat, der dich braucht; läuft nur etwas, zeigt er die
-// drei zuletzt benutzten Chats mit kurzem Namen. Die Optionen gibt es mit gedrückter Wahltaste.
+// Threepoint: drei Punkte in der Menüleiste zeigen, was die KI-Chats tun (T3 Code, Claude Code im Terminal,
+// weitere Agenten über ihre Sitzungsdateien, Chat-Apps wie Gemini oder ChatGPT über die Bedienungshilfen).
+// Läuft nichts, steht ein grauer Punkt da. Klick: zum Chat, der dich braucht, oder zum einzigen, der läuft;
+// sonst die Auswahl. Rechtsklick: immer die Auswahl mit den Einstellungen. Wahltaste-Klick: Optionen.
 
 /// Ein Chat, wie das Menü ihn zeigt
-struct Eintrag: Equatable {
+struct Eintrag {
     let id: String
     let titel: String
     let stand: Stand
     let tut: String
     let wann: Date
+    let anbieter: String
+}
+
+/// Töne für die drei Meldungen, einstellbar im Menü (2026-12-01)
+enum Ton: String, CaseIterable {
+    case wartet, fertig, fehler
+    var titel: String { switch self { case .wartet: "Wartet auf dich"; case .fertig: "Fertig"; case .fehler: "Fehler oder Limit" } }
+    /// Vorschlag: Pop fällt auf, Glass klingt nach erledigt, Basso nach Problem
+    var standard: String { switch self { case .wartet: "Pop"; case .fertig: "Glass"; case .fehler: "Basso" } }
+    var schluessel: String { "ton.\(rawValue)" }
+    /// Leer = aus
+    var name: String {
+        get { UserDefaults.standard.string(forKey: schluessel) ?? standard }
+        nonmutating set { UserDefaults.standard.set(newValue, forKey: schluessel) }
+    }
+    func spielen() { if !name.isEmpty { NSSound(named: name)?.play() } }
+    static let auswahl: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: "/System/Library/Sounds")) ?? [])
+        .map { ($0 as NSString).deletingPathExtension }.sorted()
 }
 
 final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     private let daten = T3Daten()
     private let updater = Updater()
+    private let chatApps = ChatApps()
     private var item: NSStatusItem!
     private var punkte: PunkteAnsicht!
     private var chats: [Chat] = []
     private var morph = Morph()
-    private var takt: Timer?
+    /// Bildtakt im Gleichschritt mit dem Bildschirm (bis 120 Hz bei ProMotion), nur solange sich etwas bewegt
+    private var link: CADisplayLink?
     private var taktRate: Double = 0
-    private var zaehler = 0
+    private var zeilenZuletzt = Date.distantPast
     private var beobachter: [Beobachter] = []
     private var nachschauen: Timer?
     /// Erinnerung: solange ein Chat dich braucht, alle 5 Minuten noch einmal anstupsen (ohne Ton)
     private var erinnerung: Timer?
+    /// Hält den Mac wach, solange ein Chat arbeitet (Bildschirm darf ausgehen)
+    private var wach: IOPMAssertionID?
 
     // Menü (nur während es offen ist): je Chat ein kleines Symbol, das sich mitbewegt
     private var menueOffen = false
@@ -39,8 +63,14 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     private var vorher: [String: Zustand] = [:]
     private var erstesLesen = true
 
+    private static let breite: CGFloat = 26
     static let t3 = "com.t3tools.t3code"
     private static func schluessel(_ c: Chat) -> String { "\(c.id)|\(Int(c.seit.timeIntervalSince1970))" }
+
+    private var wachHalten: Bool {
+        get { UserDefaults.standard.bool(forKey: "wachHalten") }
+        set { UserDefaults.standard.set(newValue, forKey: "wachHalten") }
+    }
 
     func start() {
         // Autostart standardmäßig an (2026-12-01), aber nur beim ersten Start: wer es im Menü ausschaltet, bleibt dabei
@@ -49,7 +79,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
             UserDefaults.standard.set(true, forKey: "autostartEingerichtet")
         }
         // Feste Breite: Symbol 18 × 15 plus Rand wie bei den anderen Symbolen
-        item = NSStatusBar.system.statusItem(withLength: 26)
+        item = NSStatusBar.system.statusItem(withLength: Self.breite)
         if let b = item.button {
             b.setAccessibilityLabel("Threepoint")
             b.target = self
@@ -62,49 +92,97 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         }
 
         TerminalSitzungen.pfadPruefen()
+        // Chat-Apps (Gemini, ChatGPT …) brauchen die Freigabe für Bedienungshilfen: macOS selbst fragen lassen statt
+        // eines Menüpunkts (2026-12-03). Einmal je Version, weil die Freigabe nach einem Update neu nötig sein kann.
+        let gefragt = "freigabeGefragt.\(Updater.version)"
+        if !ChatApps.freigegeben, ChatApps.installierteNamen != nil, !UserDefaults.standard.bool(forKey: gefragt) {
+            UserDefaults.standard.set(true, forKey: gefragt)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { ChatApps.freigabeAnfragen(einstellungen: false) }
+        }
         updater.starten()
+        chatApps.beiAenderung = { [weak self] in self?.aktualisieren() }
         aktualisieren()
         zeichnen()
-        // Änderungen kommen über Dateiereignisse; zur Sicherheit alle 3 s nachsehen (Codex schreibt nur Dateien)
-        beobachter.append(Beobachter { [weak self] in self?.aktualisieren() })
+        // Änderungen kommen über Dateiereignisse; zur Sicherheit alle 3 s nachsehen (andere Agenten und Chat-Apps)
+        beobachter.append(Beobachter { [weak self] in self?.bald() })
         try? FileManager.default.createDirectory(at: TerminalSitzungen.ordner, withIntermediateDirectories: true)
-        beobachter.append(Beobachter(pfad: TerminalSitzungen.ordner.path, nur: nil) { [weak self] in self?.aktualisieren() })
+        beobachter.append(Beobachter(pfad: TerminalSitzungen.ordner.path, nur: nil) { [weak self] in self?.bald() })
+        // Claude Code außerhalb von T3: nur neu lesen, wenn sich ein fremdes Protokoll ändert (T3s eigene ändern sich ständig)
+        let projekte = ClaudeCode.konfigOrdner.map(\.path)
+        if !projekte.isEmpty {
+            beobachter.append(Beobachter(pfade: projekte, nur: ".jsonl") { [weak self] p in if ClaudeCode.geaendert(p) { self?.bald() } })
+        }
         let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.aktualisieren() }
         t.tolerance = 1; RunLoop.main.add(t, forMode: .common); nachschauen = t
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.aktualisieren() }
     }
 
+    /// Viele Dateiereignisse kurz hintereinander (T3 schreibt beim Antworten laufend): höchstens alle 0,4 s lesen
+    private var geplant = false
+    private var zuletztGelesen = Date.distantPast
+    private func bald() {
+        guard !geplant else { return }
+        let warten = max(0, 0.4 - Date().timeIntervalSince(zuletztGelesen))
+        if warten == 0 { aktualisieren(); return }
+        geplant = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + warten) { [weak self] in self?.geplant = false; self?.aktualisieren() }
+    }
+
     // MARK: Daten
 
+    /// Dieselbe Sitzung aus T3 und aus den Dateien des Agenten (T3 startet z. B. Codex, das selbst mitschreibt): nur einmal zählen
+    private static func doppelt(_ c: Chat, _ t3: [Chat]) -> Bool {
+        guard DateiSitzungen.quelle(c.id) != nil else { return false }
+        return t3.contains { $0.anbieter == c.anbieter
+            && (($0.zustand == .arbeitet && c.zustand == .arbeitet) || abs($0.seit.timeIntervalSince(c.seit)) < 90) }
+    }
+
     func aktualisieren() {
-        chats = daten.lesen() + TerminalSitzungen.lesen() + CodexSitzungen.lesen()
+        zuletztGelesen = Date()
+        let t3 = daten.lesen()
+        // Claude Code: das Protokoll ist maßgeblich, die Hook-Datei nur für Sitzungen ohne lesbares Protokoll
+        let claude = ClaudeCode.lesen()
+        let hooks = TerminalSitzungen.lesen().filter { !ClaudeCode.bekannt.contains($0.id) }
+        chats = t3 + (claude + hooks + DateiSitzungen.lesen() + chatApps.lesen()).filter { !Self.doppelt($0, t3) }
         let schluessel = Set(chats.map(Self.schluessel))
         let vorn = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let t3Vorn = vorn == Self.t3
+        let neuVorher = neu
+        var neueFrage = false
         for c in chats {
             let k = Self.schluessel(c)
             let ende = [.fertig, .fehler, .limit].contains(c.zustand)
+            let extern = c.id.contains(":")
             // Neu fertig geworden, während du nicht in T3 warst (T3 hält den ausgewählten Chat auch im
             // Hintergrund für gesehen, deshalb zählt der Wechsel selbst) oder von T3 als ungelesen markiert
             let gewechselt = !erstesLesen && vorher[c.id] != nil && vorher[c.id] != c.zustand && !t3Vorn
             if ende, !gesehen.contains(k), c.ungelesen || gewechselt { neu.insert(k) }
+            if c.zustand == .frage, !erstesLesen, vorher[c.id] != .frage { neueFrage = true }
             // In T3 vorne angesehen: erledigt
-            if t3Vorn, !c.id.contains(":"), !c.ungelesen { neu.remove(k) }
-            // Terminal-Sitzungen: angesehen, sobald ihr Terminal vorne ist (sonst bliebe „fertig“ 20 Minuten stehen)
-            if ende, c.id.contains(":"), c.app != nil, c.app == vorn { neu.remove(k); gesehen.insert(k) }
+            if t3Vorn, !extern, !c.ungelesen { neu.remove(k) }
+            // Andere Quellen: angesehen, sobald ihre App (oder bei Kommandozeilen-Agenten ein Terminal) vorne ist
+            if ende, extern, (c.app != nil && c.app == vorn) || DateiSitzungen.istVorn(c.id, vorn) {
+                neu.remove(k); gesehen.insert(k)
+                if c.id.hasPrefix(ChatApps.praefix), let b = c.app { chatApps.gesehen(b) }
+            }
         }
         // Nur behalten, was es noch gibt (sonst wachsen die Mengen endlos)
         neu.formIntersection(schluessel)
         gesehen.formIntersection(schluessel)
         vorher = Dictionary(chats.map { ($0.id, $0.zustand) }, uniquingKeysWith: { a, _ in a })
-        let warErstes = erstesLesen
+
+        // Ein Ton je Meldung, nicht schon beim Start der App: wartet vor Fehler vor fertig
+        if !erstesLesen {
+            let dazu = chats.filter { neu.subtracting(neuVorher).contains(Self.schluessel($0)) }.map(\.zustand)
+            if neueFrage { Ton.wartet.spielen() }
+            else if dazu.contains(.fehler) || dazu.contains(.limit) { Ton.fehler.spielen() }
+            else if dazu.contains(.fertig) { Ton.fertig.spielen() }
+        }
         erstesLesen = false
 
-        let ziel = aktion.map { Self.stand($0) } ?? (chats.filter { [.arbeitet].contains($0.zustand) }.map(Self.stand).max() ?? .ruhe)
+        let ziel = aktion.map { Self.stand($0) } ?? (chats.filter { $0.zustand == .arbeitet }.map(Self.stand).max() ?? .ruhe)
         if ziel != morph.stand {
             let braucht = Morph.stupsStaende.contains(ziel)
-            // Leiser Ton, wenn ein Chat dich neu braucht (2026-12-01), nicht schon beim Start der App
-            if braucht, !warErstes { NSSound(named: "Pop")?.play() }
             morph.setze(ziel)
             erinnerung?.invalidate(); erinnerung = nil
             if braucht {
@@ -113,6 +191,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
             }
             taktPruefen()
         }
+        wachPruefen()
         item.button?.toolTip = tooltip
     }
 
@@ -135,6 +214,18 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         }
     }
 
+    /// Mac wach halten, solange ein Chat arbeitet und es eingeschaltet ist
+    private func wachPruefen() {
+        let soll = wachHalten && chats.contains { $0.zustand == .arbeitet }
+        if soll, wach == nil {
+            var id = IOPMAssertionID(0)
+            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "Threepoint: ein KI-Chat arbeitet" as CFString, &id) == kIOReturnSuccess { wach = id }
+        } else if !soll, let id = wach {
+            IOPMAssertionRelease(id); wach = nil
+        }
+    }
+
     // MARK: Symbol
 
     /// Höchste nötige Bildrate: oben und, solange das Menü offen ist, in den Zeilen
@@ -147,21 +238,28 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     private func taktPruefen() {
         let r = noetigeRate
         if r != taktRate {
-            takt?.invalidate(); takt = nil; taktRate = r
+            taktRate = r
             if r > 0 {
-                let t = Timer(timeInterval: 1 / r, repeats: true) { [weak self] _ in self?.zeichnen() }
-                t.tolerance = 0.2 / r; RunLoop.main.add(t, forMode: .common); takt = t
-            }
+                if link == nil {
+                    let l = punkte.displayLink(target: self, selector: #selector(bildTakt(_:)))
+                    l.add(to: .main, forMode: .common); link = l
+                }
+                link?.preferredFrameRateRange = CAFrameRateRange(minimum: Float(min(r, 30)), maximum: Float(r), preferred: Float(r))
+            } else { link?.invalidate(); link = nil }
         }
         zeichnen()
     }
 
+    @objc private func bildTakt(_ l: CADisplayLink) { zeichnen() }
+
     private func zeichnen() {
         let jetzt = Date()
-        punkte.zeige(morph.punkte(jetzt))
-        // Menüzeilen nur alle zwei Bilder neu malen, das reicht für die kleinen Symbole
-        zaehler &+= 1
-        if menueOffen, zaehler % 2 == 0 { for z in zeilen where z.morph.takt(jetzt) != nil { z.item.image = z.morph.bild(hoehe: 13, jetzt: jetzt) } }
+        punkte.zeige(morph.punkte(jetzt), fluessig: morph.fluessig(jetzt))
+        // Menüzeilen sind Bilder, die neu gemalt werden müssen: 30 Bilder pro Sekunde reichen für die kleinen Symbole
+        if menueOffen, jetzt.timeIntervalSince(zeilenZuletzt) > 1 / 32 {
+            zeilenZuletzt = jetzt
+            for z in zeilen where z.morph.takt(jetzt) != nil { z.item.image = z.morph.bild(hoehe: 13, jetzt: jetzt) }
+        }
         if noetigeRate != taktRate { DispatchQueue.main.async { [weak self] in self?.taktPruefen() } }
     }
 
@@ -179,20 +277,22 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
 
     // MARK: Klick
 
+    /// Links: zum Chat, der dich braucht, oder zum einzigen laufenden; sonst Auswahl. Rechts: immer die Auswahl.
     @objc private func klick() {
         let ev = NSApp.currentEvent
-        if ev?.modifierFlags.contains(.option) == true {
-            menueZeigen(optionen()); return
-        }
+        if ev?.modifierFlags.contains(.option) == true { menueZeigen(optionen()); return }
         aktualisieren()
-        // Braucht dich ein Chat, geht es direkt dorthin
-        if let a = aktion {
-            gesehen.insert(Self.schluessel(a)); neu.remove(Self.schluessel(a))
-            oeffnen(a.id)
-            aktualisieren()
-            return
+        if ev?.type != .rightMouseUp {
+            if let a = aktion {
+                gesehen.insert(Self.schluessel(a)); neu.remove(Self.schluessel(a))
+                oeffnen(a.id)
+                aktualisieren()
+                return
+            }
+            let laufend = chats.filter { $0.zustand == .arbeitet }
+            if laufend.count == 1 { oeffnen(laufend[0].id); return }
         }
-        menueZeigen(zuletzt())
+        menueZeigen(auswahl())
     }
 
     private func menueZeigen(_ m: NSMenu) {
@@ -203,24 +303,30 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         item.menu = nil
     }
 
-    func menuWillOpen(_ menu: NSMenu) { menueOffen = true; taktPruefen() }
-    func menuDidClose(_ menu: NSMenu) { menueOffen = false; zeilen = []; taktPruefen() }
+    // Untermenüs (Töne) melden sich auch hier; nur das Hauptmenü zählt
+    func menuWillOpen(_ menu: NSMenu) { guard menu.supermenu == nil else { return }; menueOffen = true; taktPruefen() }
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu.supermenu == nil else { return }
+        menueOffen = false; zeilen = []; probe?.stop(); probe = nil; taktPruefen()
+    }
 
-    /// Die drei zuletzt benutzten Chats mit kurzem Namen und ihrem kleinen Symbol
-    private func zuletzt() -> NSMenu {
+    /// Laufende und neue Chats zuerst, dann die zuletzt benutzten; darunter die Einstellungen
+    private func auswahl() -> NSMenu {
         let m = NSMenu()
-        var liste: [Eintrag] = chats.map { Eintrag(id: $0.id, titel: $0.titel, stand: Self.stand($0), tut: $0.tut, wann: $0.seit) }
+        var liste: [Eintrag] = chats.map { Eintrag(id: $0.id, titel: $0.titel, stand: Self.stand($0), tut: $0.tut, wann: $0.seit, anbieter: $0.anbieter.name) }
         for z in daten.zuletzt(6) where !liste.contains(where: { $0.id == z.id }) {
-            liste.append(Eintrag(id: z.id, titel: z.titel, stand: .ruhe, tut: "", wann: z.wann))
+            liste.append(Eintrag(id: z.id, titel: z.titel, stand: .ruhe, tut: "", wann: z.wann, anbieter: z.anbieter.name))
         }
-        // Laufende zuerst, dann nach Zeit
-        liste.sort { ($0.stand != .ruhe ? 1 : 0, $0.wann) > ($1.stand != .ruhe ? 1 : 0, $1.wann) }
+        // Wichtigste zuerst (wartet, Fehler …, arbeitet), dann nach Zeit; laufen mehr als drei, alle zeigen (höchstens sechs)
+        liste.sort { ($0.stand, $0.wann) > ($1.stand, $1.wann) }
+        let laufend = liste.filter { $0.stand != .ruhe }.count
         zeilen = []
-        for e in liste.prefix(3) {
+        for e in liste.prefix(min(6, max(3, laufend))) {
             let i = NSMenuItem(title: Self.kurz(e.titel), action: #selector(chatGewaehlt(_:)), keyEquivalent: "")
             i.target = self
             i.representedObject = e.id
-            i.toolTip = [e.titel, Self.text(e.stand, e.tut)].filter { !$0.isEmpty }.joined(separator: "\n")
+            i.toolTip = [e.titel, [e.anbieter, Self.text(e.stand, e.tut)].filter { !$0.isEmpty }.joined(separator: " · ")]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
             var mo = Morph(); mo.setze(e.stand, Date().addingTimeInterval(-2))
             i.image = mo.bild(hoehe: 13)
             m.addItem(i)
@@ -229,25 +335,82 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         if m.items.isEmpty {
             let leer = NSMenuItem(title: "Noch keine Chats", action: nil, keyEquivalent: ""); leer.isEnabled = false; m.addItem(leer)
         }
-        // Nur wenn es ein Update gibt, sonst bleibt das Menü bei den Chats
-        if let u = updater.neu {
-            m.addItem(.separator())
-            let i = NSMenuItem(title: "Update auf \(u.version) installieren", action: #selector(updateInstallieren), keyEquivalent: "")
-            i.target = self; m.addItem(i)
+
+        m.addItem(.separator())
+        m.addItem(schalter("Mac wach halten, solange ein Chat arbeitet", an: wachHalten, #selector(wachUmschalten)))
+        m.addItem(toene())
+
+        // Nur was gerade nötig ist: fehlende Einrichtung und Updates
+        var noetig: [NSMenuItem] = []
+        if TerminalSitzungen.claudeInstalliert, !TerminalSitzungen.eingerichtet {
+            let i = NSMenuItem(title: "Claude Code im Terminal erkennen", action: #selector(terminalUmschalten), keyEquivalent: "")
+            i.target = self; noetig.append(i)
         }
+        if !noetig.isEmpty { m.addItem(.separator()); noetig.forEach(m.addItem) }
+        // Update immer erreichbar (2026-12-03): steht eins bereit, gleich installieren, sonst suchen
+        m.addItem(.separator())
+        let upd = updater.neu.map { NSMenuItem(title: "Update auf \($0.version) installieren", action: #selector(updateInstallieren), keyEquivalent: "") }
+            ?? NSMenuItem(title: "Nach Updates suchen …", action: #selector(updateSuchen), keyEquivalent: "")
+        upd.target = self; m.addItem(upd)
         return m
     }
+
+    private func schalter(_ titel: String, an: Bool, _ aktion: Selector) -> NSMenuItem {
+        let i = NSMenuItem(title: titel, action: aktion, keyEquivalent: "")
+        i.target = self; i.state = an ? .on : .off
+        return i
+    }
+
+    /// Töne ▸ Wartet auf dich / Fertig / Fehler ▸ Aus, Basso, Blow …
+    private func toene() -> NSMenuItem {
+        let haupt = NSMenuItem(title: "Töne", action: nil, keyEquivalent: "")
+        let m = NSMenu()
+        for ton in Ton.allCases {
+            let unter = NSMenu()
+            unter.delegate = self   // Probehören beim Darüberfahren
+            for name in [""] + Ton.auswahl {
+                let i = NSMenuItem(title: name.isEmpty ? "Aus" : name, action: #selector(tonGewaehlt(_:)), keyEquivalent: "")
+                i.target = self; i.representedObject = [ton.rawValue, name]; i.state = ton.name == name ? .on : .off
+                unter.addItem(i)
+                if name.isEmpty { unter.addItem(.separator()) }
+            }
+            let e = NSMenuItem(title: ton.titel, action: nil, keyEquivalent: "")
+            e.submenu = unter
+            m.addItem(e)
+        }
+        haupt.submenu = m
+        return haupt
+    }
+
+    /// Beim Darüberfahren in der Tonauswahl den Ton probehören; der vorige verstummt
+    private var probe: NSSound?
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard let w = item?.representedObject as? [String], w.count == 2 else { return }
+        probe?.stop(); probe = nil
+        guard !w[1].isEmpty, let ton = NSSound(named: w[1]) else { return }
+        ton.play(); probe = ton
+    }
+
+    @objc private func tonGewaehlt(_ sender: NSMenuItem) {
+        guard let w = sender.representedObject as? [String], let ton = Ton(rawValue: w[0]) else { return }
+        ton.name = w[1]   // gehört wurde er schon beim Darüberfahren
+    }
+
+    @objc private func wachUmschalten() { wachHalten.toggle(); wachPruefen() }
+    @objc private func appsFreigeben() { ChatApps.freigabeAnfragen() }
 
     /// Optionen nur mit gedrückter Wahltaste, damit das Menü sonst aufgeräumt bleibt
     private func optionen() -> NSMenu {
         let m = NSMenu()
-        let term = NSMenuItem(title: "Claude Code im Terminal erkennen", action: #selector(terminalUmschalten), keyEquivalent: "")
-        term.target = self; term.state = TerminalSitzungen.eingerichtet ? .on : .off
+        let term = schalter("Claude Code im Terminal erkennen", an: TerminalSitzungen.eingerichtet, #selector(terminalUmschalten))
         term.toolTip = "Trägt Threepoint als Hook in ~/.claude/settings.json ein (vorher wird eine Sicherung angelegt)"
         m.addItem(term)
-        let login = NSMenuItem(title: "Bei der Anmeldung starten", action: #selector(anmeldungUmschalten), keyEquivalent: "")
-        login.target = self; login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        m.addItem(login)
+        if ChatApps.installierteNamen != nil {
+            let i = schalter("Chat-Apps erkennen (\(ChatApps.installierteNamen!))", an: ChatApps.freigegeben, #selector(appsFreigeben))
+            i.toolTip = "Braucht die Freigabe für Bedienungshilfen"
+            m.addItem(i)
+        }
+        m.addItem(schalter("Bei der Anmeldung starten", an: SMAppService.mainApp.status == .enabled, #selector(anmeldungUmschalten)))
         m.addItem(.separator())
         let upd: NSMenuItem
         if let u = updater.neu {
@@ -300,17 +463,20 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     }
 
     private func oeffnen(_ id: String) {
+        let ws = NSWorkspace.shared
+        // Bekannte App der Sitzung (Terminal aus dem Hook, VS Code, Claude-App …)
+        if id.contains(":"), let b = chats.first(where: { $0.id == id })?.app,
+           let a = NSRunningApplication.runningApplications(withBundleIdentifier: b).first { a.activate(); return }
         if id.hasPrefix(TerminalSitzungen.praefix) { TerminalSitzungen.oeffnen(id); return }
-        if id.hasPrefix(CodexSitzungen.praefix) {
-            if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
-                NSWorkspace.shared.openApplication(at: u, configuration: .init())
-            }
+        if DateiSitzungen.quelle(id) != nil { DateiSitzungen.oeffnen(id); return }
+        if id.hasPrefix(ChatApps.praefix) {
+            let b = String(id.dropFirst(ChatApps.praefix.count))
+            if let a = NSRunningApplication.runningApplications(withBundleIdentifier: b).first { a.activate() }
+            else if let u = ws.urlForApplication(withBundleIdentifier: b) { ws.openApplication(at: u, configuration: .init()) }
             return
         }
-        if let env = daten.umgebung, let url = URL(string: "t3code://threads/\(env)/\(id)") { NSWorkspace.shared.open(url) }
-        else if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.t3) {
-            NSWorkspace.shared.openApplication(at: u, configuration: .init())
-        }
+        if let env = daten.umgebung, let url = URL(string: "t3code://threads/\(env)/\(id)") { ws.open(url) }
+        else if let u = ws.urlForApplication(withBundleIdentifier: Self.t3) { ws.openApplication(at: u, configuration: .init()) }
     }
 
     @objc private func terminalUmschalten() {
@@ -324,7 +490,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     @objc private func updateInstallieren() { updater.installieren() }
 
     @objc private func updateSuchen() {
-        updater.pruefen { [weak self] r in
+        updater.pruefen { [weak self] r, erreicht in
             guard let self else { return }
             let a = NSAlert()
             if let r {
@@ -332,8 +498,13 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
                 a.addButton(withTitle: "Installieren"); a.addButton(withTitle: "Später")
                 if a.runModal() == .alertFirstButtonReturn { self.updater.installieren() }
             } else {
-                a.messageText = "Threepoint ist aktuell (Version \(Updater.version))."
-                a.informativeText = "Ohne Internet oder ohne angemeldete GitHub-CLI (gh) lässt sich nicht prüfen, solange das Repository privat ist."
+                if erreicht {
+                    a.messageText = "Threepoint ist auf dem neuesten Stand."
+                    a.informativeText = "Version \(Updater.version)"
+                } else {
+                    a.messageText = "Updates ließen sich nicht prüfen."
+                    a.informativeText = "Keine Verbindung zu GitHub. Später noch einmal versuchen."
+                }
                 a.runModal()
             }
         }
@@ -368,11 +539,24 @@ if let i = CommandLine.arguments.firstIndex(of: "--kurz"), i + 1 < CommandLine.a
     exit(0)
 }
 
+// Was Threepoint gerade sieht, aus allen Quellen (zum Prüfen): --zustand
+if CommandLine.arguments.contains("--zustand") {
+    let apps = ChatApps()
+    _ = apps.lesen()
+    RunLoop.main.run(until: Date().addingTimeInterval(4))
+    print("Bedienungshilfen freigegeben: \(ChatApps.freigegeben)")
+    for c in T3Daten().lesen() + ClaudeCode.lesen() + TerminalSitzungen.lesen().filter({ !ClaudeCode.bekannt.contains($0.id) })
+        + DateiSitzungen.lesen() + apps.lesen() where c.zustand != .ruhe {
+        print("\(c.anbieter.name) · \(c.zustand) · \(c.titel) · \(c.id)")
+    }
+    exit(0)
+}
+
 // Ohne Oberfläche prüfen und installieren (zum Testen): --update [installieren]
 if let i = CommandLine.arguments.firstIndex(of: "--update") {
     let s = DispatchSemaphore(value: 0)
     let u = Updater()
-    u.pruefen { r in
+    u.pruefen { r, _ in
         print("Installiert \(Updater.version), neuestes Update: \(r?.version ?? "keins")")
         if let r, CommandLine.arguments.dropFirst(i + 1).first == "installieren" {
             do { try Updater.austauschen(r, ziel: Bundle.main.bundleURL); print("Ersetzt: \(Bundle.main.bundleURL.path)") }

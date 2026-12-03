@@ -1,3 +1,6 @@
-- New shapes: thinking glides like a conveyor belt, *needs you* is a dot with a badge, *error* puts the dots in disarray, *limit* shows the dots running low.
-- When a chat needs you, the icon pops a few times with a soft sound, and reminds you again every five minutes.
-- Starts automatically at login (can be turned off in the options).
+- Claude Code is now detected everywhere, not only in T3 Code: terminal, VS Code, the Claude app. Threepoint reads Claude Code's own session logs, so nothing has to be set up. It also notices when you cancel with Esc.
+- Calmer animations on one shared rhythm: thinking is a soft light swinging through the dots, tools turn the dots like a carousel at one height, *done* merges the dots like liquid, *needs you* taps its badge, *error* gives a short shake.
+- The idle dot is bigger and always stays visible.
+- Smoother and lighter: animations run in sync with the display (up to 120 Hz) and use less CPU.
+- Chat apps like Gemini or ChatGPT: macOS now asks for Accessibility access directly instead of a menu item.
+- *Nach Updates suchen* is always in the right-click menu.
