@@ -149,7 +149,19 @@ enum TerminalSitzungen {
 
     // Hooks eintragen und entfernen; vorher eine Sicherung der Datei
 
-    static let einstellungen = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json")
+    /// settings.json jedes Claude-Konfigordners: ~/.claude, alle ~/.claude-* mit Inhalt und CLAUDE_CONFIG_DIR
+    static var einstellungen: [URL] {
+        let fm = FileManager.default, home = fm.homeDirectoryForCurrentUser
+        var namen = ((try? fm.contentsOfDirectory(atPath: home.path)) ?? []).filter { $0.hasPrefix(".claude-") }
+            .map { home.appendingPathComponent($0) }
+            .filter { fm.fileExists(atPath: $0.appendingPathComponent("settings.json").path) || fm.fileExists(atPath: $0.appendingPathComponent("projects").path) }
+        if let eigen = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"], eigen.hasPrefix("/") { namen.append(URL(fileURLWithPath: eigen)) }
+        // ~/.claude auch dann, wenn es fehlt, solange kein anderer Konfigordner da ist
+        let standard = home.appendingPathComponent(".claude")
+        if namen.isEmpty || fm.fileExists(atPath: standard.path) { namen.insert(standard, at: 0) }
+        var gesehen: Set<String> = []
+        return namen.filter { gesehen.insert($0.standardizedFileURL.path).inserted }.map { $0.appendingPathComponent("settings.json") }
+    }
     private static func istUnser(_ h: Any) -> Bool {
         ((h as? [String: Any])?["hooks"] as? [[String: Any]])?.contains { ($0["command"] as? String)?.contains("threepoint\" --hook") == true } == true
     }
@@ -159,13 +171,15 @@ enum TerminalSitzungen {
 
     /// Eingetragen, aber für einen anderen Ort der App (z. B. nach dem Verschieben): neu eintragen
     static func pfadPruefen() {
-        guard eingerichtet, let d = try? Data(contentsOf: einstellungen),
-              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              let hooks = j["hooks"] as? [String: Any] else { return }
-        let aktuell = ereignisse.allSatisfy { e in
-            (hooks[e] as? [Any])?.contains { ((($0 as? [String: Any])?["hooks"] as? [[String: Any]]) ?? []).contains { $0["command"] as? String == befehl } } == true
+        for datei in einstellungen {
+            guard eingerichtet(datei), let d = try? Data(contentsOf: datei),
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let hooks = j["hooks"] as? [String: Any] else { continue }
+            let aktuell = ereignisse.allSatisfy { e in
+                (hooks[e] as? [Any])?.contains { ((($0 as? [String: Any])?["hooks"] as? [[String: Any]]) ?? []).contains { $0["command"] as? String == befehl } } == true
+            }
+            if !aktuell { _ = einrichten(true, datei) }
         }
-        if !aktuell { einrichten(true) }
     }
 
     /// Claude Code installiert (dann lohnt sich der Hinweis im Menü)
@@ -175,8 +189,11 @@ enum TerminalSitzungen {
             .contains { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    static var eingerichtet: Bool {
-        guard let d = try? Data(contentsOf: einstellungen),
+    /// In allen vorhandenen Konfigordnern eingetragen
+    static var eingerichtet: Bool { einstellungen.allSatisfy { eingerichtet($0) } }
+
+    private static func eingerichtet(_ datei: URL) -> Bool {
+        guard let d = try? Data(contentsOf: datei),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let hooks = j["hooks"] as? [String: Any] else { return false }
         return ereignisse.allSatisfy { (hooks[$0] as? [Any])?.contains(where: istUnser) == true }
@@ -184,15 +201,22 @@ enum TerminalSitzungen {
 
     @discardableResult
     static func einrichten(_ an: Bool) -> Bool {
+        var ok = true
+        for datei in einstellungen where !eingerichtet(datei) || !an { if !einrichten(an, datei) { ok = false } }
+        return ok
+    }
+
+    private static func einrichten(_ an: Bool, _ datei: URL) -> Bool {
         let fm = FileManager.default
         var j: [String: Any] = [:]
-        if let d = try? Data(contentsOf: einstellungen) {
+        if let d = try? Data(contentsOf: datei) {
             guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return false }  // unlesbar: nicht anfassen
             j = o
             let sicherung = ordner.deletingLastPathComponent().appendingPathComponent("Sicherung")
             try? fm.createDirectory(at: sicherung, withIntermediateDirectories: true)
             let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"
-            try? d.write(to: sicherung.appendingPathComponent("claude settings \(f.string(from: Date())).json"))
+            let konfig = datei.deletingLastPathComponent().lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            try? d.write(to: sicherung.appendingPathComponent("\(konfig) settings \(f.string(from: Date())).json"))
         }
         var hooks = j["hooks"] as? [String: Any] ?? [:]
         for e in ereignisse {
@@ -202,9 +226,9 @@ enum TerminalSitzungen {
         }
         j["hooks"] = hooks.isEmpty ? nil : hooks
         guard let d = try? JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]) else { return false }
-        try? fm.createDirectory(at: einstellungen.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.createDirectory(at: datei.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Ist settings.json ein Verweis (z. B. aus Dotfiles), das Ziel schreiben statt den Verweis zu ersetzen
-        return (try? d.write(to: einstellungen.resolvingSymlinksInPath(), options: .atomic)) != nil
+        return (try? d.write(to: datei.resolvingSymlinksInPath(), options: .atomic)) != nil
     }
 }
 
@@ -281,6 +305,7 @@ enum DateiSitzungen {
                 t = String(name)
             }
         }
+        if titel.count > 500 { titel.removeAll() }
         titel[u.path] = t
         return t
     }

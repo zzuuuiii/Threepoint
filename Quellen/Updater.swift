@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 
 /// Kleiner Updater: sieht beim Start und einmal am Tag auf GitHub nach einem neueren Release, lädt es auf
-/// Wunsch, legt die alte App in den Papierkorb und startet die neue an derselben Stelle (die Hooks bleiben gültig).
+/// Wunsch, ersetzt die alte App (ohne Papierkorb) und startet die neue an derselben Stelle (die Hooks bleiben gültig).
 final class Updater {
     static let repo = "zzuuuiii/Threepoint"
     /// Öffentlicher Teil des Update-Schlüssels (werkzeug/signieren.swift). Nur damit signierte Downloads werden installiert.
@@ -28,7 +28,11 @@ final class Updater {
         DispatchQueue.global(qos: .utility).async {
             let neuestes = Self.neuestes()
             let r = neuestes.flatMap { Self.neuer($0.version, als: Self.version) ? $0 : nil }
-            DispatchQueue.main.async { self.neu = r; self.beiAenderung(); fertig?(r, neuestes != nil) }
+            DispatchQueue.main.async {
+                // Konnte GitHub nicht erreicht werden, bleibt ein schon gefundenes Update erhalten
+                if neuestes != nil { self.neu = r }
+                self.beiAenderung(); fertig?(self.neu ?? r, neuestes != nil)
+            }
         }
     }
 
@@ -135,16 +139,19 @@ final class Updater {
         try ausfuehren("/usr/bin/codesign", ["--verify", "--deep", app.path])
         _ = try? ausfuehren("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path])
 
-        // Alte App in den Papierkorb (wiederherstellbar), neue an dieselbe Stelle
-        var alt: NSURL?
-        try fm.trashItem(at: ziel, resultingItemURL: &alt)
+        // Alte App beiseitelegen, neue an dieselbe Stelle, danach alte entfernen (nicht in den Papierkorb)
+        let ablage = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: ziel, create: true)
+        let alt = ablage.appendingPathComponent(ziel.lastPathComponent)
+        try fm.moveItem(at: ziel, to: alt)
         do { try fm.moveItem(at: app, to: ziel) } catch {
             // Alte App zurückholen, damit nicht gar keine mehr da ist
-            if let a = alt as URL?, (try? fm.moveItem(at: a, to: ziel)) != nil {
+            if (try? fm.moveItem(at: alt, to: ziel)) != nil {
+                try? fm.removeItem(at: ablage)
                 throw Fehler(L("Die neue App ließ sich nicht einsetzen. Die alte ist unverändert geblieben.", "The new app could not be put in place. The old one was left unchanged."))
             }
-            throw Fehler(L("Die neue App ließ sich nicht einsetzen. Die alte liegt im Papierkorb.", "The new app could not be put in place. The old one is in the Trash."))
+            throw Fehler(L("Die neue App ließ sich nicht einsetzen.", "The new app could not be put in place."))
         }
+        try? fm.removeItem(at: ablage)
     }
 
     /// Neue App starten, sobald diese beendet ist

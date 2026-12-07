@@ -1,1 +1,6 @@
-- The icon background now matches the system icons exactly, in light and dark mode.
+- Fewer idle wake-ups, lower background CPU use.
+- With two monitors, the frozen icon on the inactive display now reliably comes back.
+- A found update is kept when the network drops during the check.
+- Hooks are set up in all Claude config folders.
+- Updating replaces the old app instead of moving it to the Trash.
+- Smaller hardening fixes.

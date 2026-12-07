@@ -118,6 +118,7 @@ final class ChatApps {
     /// Kurzer Titel aus dem Fenstertitel („Gemini – Rezepte“ → „Rezepte“)
     private static func fenstertitel(_ pid: pid_t, _ name: String) -> String {
         let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
         guard let w = wert(app, kAXMainWindowAttribute), let t = wert(w as! AXUIElement, kAXTitleAttribute) as? String else { return name }
         let teile = t.components(separatedBy: CharacterSet(charactersIn: "–—-|")).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != name }

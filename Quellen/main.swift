@@ -133,13 +133,13 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
             let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if let pid = app?.processIdentifier { self?.anzeigeWechsel(Self.bildschirm(von: pid)) }
         }
-        let m = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.umzugPruefen() }
-        m.tolerance = 0.05; RunLoop.main.add(m, forMode: .common)
     }
 
     private var stillSeit = Date.distantPast
     private var umgezogenSeit: Date?
     private var fensterBeimKlick = CGRect.zero
+    /// Läuft nur, solange das Symbol still steht (sonst würde die App im Leerlauf zehnmal pro Sekunde aufwachen)
+    private var umzugTimer: Timer?
 
     /// Bildschirm des vordersten Fensters einer App (Fensterlage ist ohne Freigabe lesbar)
     private static func bildschirm(von pid: pid_t) -> NSScreen? {
@@ -158,6 +158,10 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         fensterBeimKlick = eigen
         stillSeit = Date(); umgezogenSeit = nil
         morph.stillstehen(true, sofort: true)
+        if umzugTimer == nil {
+            let m = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.umzugPruefen() }
+            m.tolerance = 0.05; RunLoop.main.add(m, forMode: .common); umzugTimer = m
+        }
         taktPruefen()
         CATransaction.flush()
     }
@@ -166,12 +170,14 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     /// Leiste erst etwas danach; zu früh weiter, und die Kopie zeigt doch wieder den hellen Punkt),
     /// oder nach 3 s, falls die aktive Leiste nicht gewechselt hat
     private func umzugPruefen() {
-        guard morph.still, let f = item.button?.window?.frame else { return }
+        guard morph.still else { umzugTimer?.invalidate(); umzugTimer = nil; return }
+        let f = item.button?.window?.frame
         let jetzt = Date()
-        if umgezogenSeit == nil, f.height > 0, !f.intersects(fensterBeimKlick) { umgezogenSeit = jetzt }
+        if umgezogenSeit == nil, let f, f.height > 0, !f.intersects(fensterBeimKlick) { umgezogenSeit = jetzt }
         if let u = umgezogenSeit, jetzt.timeIntervalSince(u) < 0.6 { return }
         if umgezogenSeit != nil || jetzt.timeIntervalSince(stillSeit) > 3 {
             morph.stillstehen(false)
+            umzugTimer?.invalidate(); umzugTimer = nil
             taktPruefen()
         }
     }
