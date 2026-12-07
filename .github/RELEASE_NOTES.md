@@ -1,0 +1,1 @@
+- The icon background now matches the system icons exactly, in light and dark mode.
