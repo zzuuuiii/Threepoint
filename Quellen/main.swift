@@ -415,8 +415,8 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
             guard e.stand != .ruhe else { continue }
             var mo = Morph(); mo.setze(e.stand, Date().addingTimeInterval(-2))
             i.image = mo.bild(hoehe: 13)
-            // Ab macOS 27 blendet AppKit Bilder in Menüs sonst aus
-            if #available(macOS 27.0, *) { i.preferredImageVisibility = .visible }
+            // Ab macOS 27 blendet AppKit Bilder in Menüs sonst aus (1 = sichtbar). Über den Namen gesetzt, damit es auch mit älterem Xcode baut
+            if #available(macOS 27.0, *) { i.setValue(1, forKey: "preferredImageVisibility") }
             zeilen.append((i, mo))
         }
         if m.items.isEmpty {
