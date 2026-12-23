@@ -169,9 +169,15 @@ enum TerminalSitzungen {
     /// Fehlt die App (gelöscht oder verschoben), bleibt der Hook still, statt in Claude Code Fehler zu melden
     static var befehl: String { "\"\(programm)\" --hook 2>/dev/null || true" }
 
-    /// Eingetragen, aber für einen anderen Ort der App (z. B. nach dem Verschieben): neu eintragen
+    /// Eingetragen, aber für einen anderen Ort der App (z. B. nach dem Verschieben): neu eintragen.
+    /// Ist es in einem Konfigordner eingeschaltet, auch in später dazugekommenen (z. B. CLAUDE_CONFIG_DIR) eintragen,
+    /// sonst bleibt der Schalter aus und Rückfragen aus dem neuen Ordner fehlen
     static func pfadPruefen() {
-        for datei in einstellungen {
+        let alle = einstellungen
+        if alle.contains(where: { eingerichtet($0) }) {
+            for datei in alle where !eingerichtet(datei) { _ = einrichten(true, datei) }
+        }
+        for datei in alle {
             guard eingerichtet(datei), let d = try? Data(contentsOf: datei),
                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                   let hooks = j["hooks"] as? [String: Any] else { continue }

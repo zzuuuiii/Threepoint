@@ -156,7 +156,8 @@ final class ChatApps {
             return (v[4] as? [AXUIElement] ?? []).contains { suche($0, tiefe + 1) }
         }
         if fenster.contains(where: { suche($0, 0) }) { return true }
-        return gelesen ? false : nil
+        // Budget aufgebraucht: Knopf vielleicht nur nicht erreicht. Kein „fertig“ melden, sonst springt es mit Ton hin und her
+        return gelesen && budget > 0 ? false : nil
     }
 
     static func istStopp(_ s: String) -> Bool {

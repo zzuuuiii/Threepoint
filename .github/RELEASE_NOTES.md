@@ -1,6 +1,5 @@
-- Fewer idle wake-ups, lower background CPU use.
-- With two monitors, the frozen icon on the inactive display now reliably comes back.
-- A found update is kept when the network drops during the check.
-- Hooks are set up in all Claude config folders.
-- Updating replaces the old app instead of moving it to the Trash.
-- Smaller hardening fixes.
+- While any chat is still working, the menu bar icon keeps showing it. Finished chats no longer cover it up.
+- Chat icons in the menu are visible again on macOS 27, and only appear for chats that are active or need you.
+- Chat apps no longer flip between working and finished.
+- Claude Code chats stay visible after a `cd`, and when Claude Code was installed with npm.
+- Hooks are also set up in Claude config folders added later.

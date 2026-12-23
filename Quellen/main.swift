@@ -248,7 +248,10 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         }
         erstesLesen = false
 
-        let ziel = aktion.map { Self.stand($0) } ?? (chats.filter { $0.zustand == .arbeitet }.map(Self.stand).max() ?? .ruhe)
+        // Fertig sieht aus wie Leerlauf (ein Punkt): solange noch ein Chat arbeitet, zeigt das Symbol die Arbeit.
+        // Wartet, Fehler und Limit brauchen dich und gehen vor
+        let arbeit = chats.filter { $0.zustand == .arbeitet }.map(Self.stand).max()
+        let ziel = aktion.map { Self.stand($0) }.flatMap { $0 == .fertig && arbeit != nil ? nil : $0 } ?? arbeit ?? .ruhe
         if ziel != morph.stand {
             let braucht = Morph.stupsStaende.contains(ziel)
             morph.setze(ziel)
@@ -407,9 +410,13 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
             i.representedObject = e.id
             i.toolTip = [e.titel, [e.anbieter, Self.text(e.stand, e.tut)].filter { !$0.isEmpty }.joined(separator: " · ")]
                 .filter { !$0.isEmpty }.joined(separator: "\n")
+            m.addItem(i)
+            // Symbol nur, wenn der Chat etwas tut oder dich braucht; ruhende Chats ohne
+            guard e.stand != .ruhe else { continue }
             var mo = Morph(); mo.setze(e.stand, Date().addingTimeInterval(-2))
             i.image = mo.bild(hoehe: 13)
-            m.addItem(i)
+            // Ab macOS 27 blendet AppKit Bilder in Menüs sonst aus
+            if #available(macOS 27.0, *) { i.preferredImageVisibility = .visible }
             zeilen.append((i, mo))
         }
         if m.items.isEmpty {

@@ -87,7 +87,10 @@ enum ClaudeCode {
             // (Fenster zu, abgestürzt). Lange Befehle schreiben minutenlang nichts, deshalb nicht nur die Zeit.
             if c.zustand == .arbeitet, jetzt.timeIntervalSince(m) > 60 {
                 if claudes == nil { claudes = laufendeOrdner() }
-                let lebt = claudes!.isEmpty ? jetzt.timeIntervalSince(m) < 30 * 60 : claudes![s.cwd] != nil
+                // Der Projektordner steht im Namen des Protokollordners; s.cwd wechselt mit jedem cd im Chat
+                let projekt = u.deletingLastPathComponent().lastPathComponent
+                let lebt = claudes!.isEmpty ? jetzt.timeIntervalSince(m) < 30 * 60
+                    : claudes![projekt] != nil || claudes![Self.ordnerName(s.cwd)] != nil
                 if !lebt { continue }
             }
             if c.zustand == .fertig || c.zustand == .fehler || c.zustand == .limit {
@@ -210,8 +213,13 @@ enum ClaudeCode {
 
     // MARK: Laufende Claude-Prozesse
 
-    /// Arbeitsordner aller laufenden `claude`-Prozesse. Leer, wenn keiner gefunden wurde (z. B. über node gestartet):
-    /// dann entscheidet nur die Zeit.
+    /// So benennt Claude Code den Protokollordner eines Projekts: alles außer Buchstaben und Ziffern wird „-“
+    static func ordnerName(_ pfad: String) -> String {
+        String(pfad.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
+    }
+
+    /// Arbeitsordner aller laufenden Claude-Prozesse (als Protokollordner-Name), auch per npm installiert (node).
+    /// Leer, wenn keiner gefunden wurde: dann entscheidet nur die Zeit.
     private static func laufendeOrdner() -> [String: Bool] {
         let n = proc_listallpids(nil, 0)
         guard n > 0 else { return [:] }
@@ -221,12 +229,12 @@ enum ClaudeCode {
         var name = [CChar](repeating: 0, count: 64)
         for pid in pids.prefix(Int(max(0, k))) where pid > 1 {
             guard proc_name(pid, &name, UInt32(name.count)) > 0,
-                  String(cString: name) == "claude" else { continue }
+                  ["claude", "node"].contains(String(cString: name)) else { continue }
             var info = proc_vnodepathinfo()
             let g = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout<proc_vnodepathinfo>.size))
             guard g > 0 else { continue }
             let pfad = withUnsafeBytes(of: info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-            ordner[pfad] = true
+            ordner[ordnerName(pfad)] = true
         }
         return ordner
     }
