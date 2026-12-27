@@ -99,6 +99,19 @@ final class T3Daten {
         return iso.date(from: s) ?? ISO8601DateFormatter().date(from: s)
     }
 
+    /// Arbeiten Unteragenten noch, obwohl der Hauptchat seine Antwort schon beendet hat? Nur Einträge, an denen sich
+    /// vor Kurzem (?2) etwas getan hat: Bliebe einer hängen, stünde der Chat sonst für immer auf „arbeitet“.
+    private static let unteragenten = """
+    EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items s
+             WHERE s.thread_id = r.thread_id AND s.type = 'subagent'
+               AND s.status IN ('pending','running','waiting') AND s.updated_at > ?2)
+    """
+    /// Zählt als Lauf: nicht eingereiht oder zurückgerollt und nicht schon vor dem Start verworfen. Sonst verdeckt eine
+    /// verworfene Nachricht den Lauf, der gerade arbeitet.
+    private static func zaehlt(_ r: String) -> String {
+        "\(r).status NOT IN ('queued','rolled_back') AND NOT (\(r).status = 'cancelled' AND json_extract(\(r).payload_json,'$.startedAt') IS NULL)"
+    }
+
     private static let abfrage = """
     SELECT r.thread_id, r.provider, r.status,
            json_extract(r.payload_json,'$.startedAt'), r.requested_at, r.completed_at,
@@ -115,14 +128,21 @@ final class T3Daten {
              (SELECT i.type FROM orchestration_v2_projection_turn_items i
                WHERE i.run_id = r.run_id ORDER BY i.updated_at DESC LIMIT 1) END,
            (SELECT MAX(q.created_at) FROM orchestration_v2_projection_runtime_requests q
-             WHERE q.thread_id = r.thread_id AND q.status = 'pending')
+             WHERE q.thread_id = r.thread_id AND q.status = 'pending'),
+           \(unteragenten),
+           CASE WHEN r.status = 'failed' THEN
+             (SELECT COALESCE(json_extract(i.payload_json,'$.failure.resetAt'), '') FROM orchestration_v2_projection_turn_items i
+               WHERE i.run_id = r.run_id AND i.type = 'error'
+                 AND json_extract(i.payload_json,'$.failure.class') = 'usage_limit' LIMIT 1) END
     FROM orchestration_v2_projection_runs r
     JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
     WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-      AND r.status NOT IN ('queued','rolled_back')
+      AND \(zaehlt("r"))
+      AND (r.completed_at IS NULL OR r.completed_at > ?1 OR r.thread_id IN
+            (SELECT s.thread_id FROM orchestration_v2_projection_turn_items s
+              WHERE s.type = 'subagent' AND s.status IN ('pending','running','waiting') AND s.updated_at > ?2))
       AND r.ordinal = (SELECT MAX(r2.ordinal) FROM orchestration_v2_projection_runs r2
-                        WHERE r2.thread_id = r.thread_id AND r2.status NOT IN ('queued','rolled_back'))
-      AND (r.completed_at IS NULL OR r.completed_at > ?1)
+                        WHERE r2.thread_id = r.thread_id AND \(zaehlt("r2")))
     """
 
     /// Zuletzt benutzte Chats (fürs Menü), neueste zuerst
@@ -155,11 +175,15 @@ final class T3Daten {
         guard oeffnen() else { return [] }
         var st: OpaquePointer?
         guard sqlite3_prepare_v2(db, Self.abfrage, -1, &st, nil) == SQLITE_OK else {
+            // Nur kurz gesperrt: das letzte Ergebnis behalten (siehe unten)
+            if sqlite3_errcode(db) == SQLITE_BUSY { return letzte }
             sqlite3_close(db); db = nil; return []
         }
         defer { sqlite3_finalize(st) }
         let grenze = Self.iso.string(from: Date().addingTimeInterval(-Self.nachlauf))
         sqlite3_bind_text(st, 1, grenze, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        let aktiv = Self.iso.string(from: Date().addingTimeInterval(-2 * 3600))
+        sqlite3_bind_text(st, 2, aktiv, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
 
         func s(_ i: Int32) -> String? { sqlite3_column_text(st, i).map { String(cString: $0) } }
         var chats: [Chat] = []
@@ -170,13 +194,16 @@ final class T3Daten {
         while schritt == SQLITE_ROW {
             defer { schritt = sqlite3_step(st) }
             if s(8) == "subagent" { continue }  // Unteragenten zeigt ihr Hauptchat
-            let status = s(2) ?? ""
+            let nurUnteragenten = s(2) == "completed" && sqlite3_column_int(st, 13) > 0
+            let status = nurUnteragenten ? "running" : s(2) ?? ""
             let fertigAm = Self.datum(s(5))
             let frisch = (fertigAm ?? .distantPast) > jetzt.addingTimeInterval(-Self.nachlauf)
             let offen = sqlite3_column_int(st, 9) > 0
             var limitBis: Date?
             if let id = s(10), let r = id.range(of: #"\d{9,}$"#, options: .regularExpression) {
                 limitBis = Date(timeIntervalSince1970: Double(id[r])!)
+            } else if let bis = s(14) {
+                limitBis = Self.datum(bis) ?? .distantFuture   // Limit ohne bekanntes Ende: nach dem Nachlauf ist er ohnehin weg
             }
             let zustand: Zustand
             switch !t3Laeuft && ["waiting", "preparing", "starting", "running"].contains(offen ? "waiting" : status) ? "" : offen ? "waiting" : status {
@@ -193,7 +220,7 @@ final class T3Daten {
                 : zustand == .frage ? (Self.datum(s(12)) ?? jetzt) : (fertigAm ?? jetzt)
             var chat = Chat(id: s(0) ?? "", titel: s(6) ?? "Chat", anbieter: anbieter(s(1) ?? ""),
                             zustand: zustand, seit: seit)
-            let typ = s(11)
+            let typ = nurUnteragenten ? "subagent" : s(11)
             chat.schreibt = typ == "assistant_message"
             chat.taetigkeit = typ
             // T3 merkt sich, wann der Chat zuletzt offen war. Später fertig geworden = noch nicht gesehen.

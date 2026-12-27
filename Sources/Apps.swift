@@ -33,7 +33,7 @@ final class ChatApps {
         let n = bekannt.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.key) != nil }.map(\.value).sorted()
         switch n.count {
         case 0: return nil
-        case 1, 2: return n.joined(separator: " und ")
+        case 1, 2: return n.joined(separator: L(" und ", " and "))
         default: return n.prefix(2).joined(separator: ", ") + " & Co."
         }
     }

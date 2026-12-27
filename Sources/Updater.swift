@@ -5,7 +5,7 @@ import CryptoKit
 /// Wunsch, ersetzt die alte App (ohne Papierkorb) und startet die neue an derselben Stelle (die Hooks bleiben gültig).
 final class Updater {
     static let repo = "zzuuuiii/Threepoint"
-    /// Öffentlicher Teil des Update-Schlüssels (werkzeug/signieren.swift). Nur damit signierte Downloads werden installiert.
+    /// Öffentlicher Teil des Update-Schlüssels (scripts/sign.swift). Nur damit signierte Downloads werden installiert.
     static let schluessel = "xeshd3syiVaVZ6vmi+ikHh3ntqGhyoboi9WD+dxCE0k="
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
@@ -13,14 +13,20 @@ final class Updater {
 
     /// Gefundenes neueres Release (nil = aktuell oder nicht prüfbar)
     private(set) var neu: Release?
-    var beiAenderung: () -> Void = {}
     private var timer: Timer?
     private var laeuft = false
 
     func starten() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.pruefen() }
+        ersteSuche(nach: 15)
         let t = Timer(timeInterval: 24 * 3600, repeats: true) { [weak self] _ in self?.pruefen() }
         t.tolerance = 3600; RunLoop.main.add(t, forMode: .common); timer = t
+    }
+
+    /// Direkt nach der Anmeldung fehlt oft noch das Netz: dann stündlich wieder versuchen, nicht erst am nächsten Tag
+    private func ersteSuche(nach sekunden: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + sekunden) { [weak self] in
+            self?.pruefen { _, erreicht in if !erreicht { self?.ersteSuche(nach: 3600) } }
+        }
     }
 
     /// erreicht: false, wenn GitHub nicht antwortete (offline o. Ä.)
@@ -31,7 +37,7 @@ final class Updater {
             DispatchQueue.main.async {
                 // Konnte GitHub nicht erreicht werden, bleibt ein schon gefundenes Update erhalten
                 if neuestes != nil { self.neu = r }
-                self.beiAenderung(); fertig?(self.neu ?? r, neuestes != nil)
+                fertig?(self.neu ?? r, neuestes != nil)
             }
         }
     }
@@ -84,7 +90,7 @@ final class Updater {
         req.setValue("Threepoint", forHTTPHeaderField: "User-Agent")
         var ergebnis: Data?
         let s = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { d, resp, _ in
+        Net.session.dataTask(with: req) { d, resp, _ in
             if (resp as? HTTPURLResponse)?.statusCode == 200 { ergebnis = d }
             s.signal()
         }.resume()

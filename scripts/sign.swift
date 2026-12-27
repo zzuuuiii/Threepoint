@@ -1,6 +1,6 @@
 // Update-Signatur (Ed25519). Der private Schlüssel liegt nur im Schlüsselbund dieses Macs, nie auf GitHub.
-//   swift werkzeug/signieren.swift schluessel   → legt den Schlüssel an (einmalig) und zeigt den öffentlichen
-//   swift werkzeug/signieren.swift <datei>      → gibt die Signatur der Datei aus (Base64)
+//   swift scripts/sign.swift schluessel   → legt den Schlüssel an (einmalig) und zeigt den öffentlichen
+//   swift scripts/sign.swift <datei>      → gibt die Signatur der Datei aus (Base64)
 import CryptoKit
 import Foundation
 import Security
@@ -16,7 +16,7 @@ func gespeichert() -> Data? {
 
 func schluessel(anlegen: Bool) -> Curve25519.Signing.PrivateKey {
     if let d = gespeichert(), let k = try? Curve25519.Signing.PrivateKey(rawRepresentation: d) { return k }
-    guard anlegen else { FileHandle.standardError.write("Kein Schlüssel. Erst: swift werkzeug/signieren.swift schluessel\n".data(using: .utf8)!); exit(1) }
+    guard anlegen else { FileHandle.standardError.write("Kein Schlüssel. Erst: swift scripts/sign.swift schluessel\n".data(using: .utf8)!); exit(1) }
     let k = Curve25519.Signing.PrivateKey()
     let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: dienst,
                             kSecAttrAccount as String: "threepoint", kSecValueData as String: k.rawRepresentation]
@@ -30,5 +30,5 @@ if args.first == "schluessel" {
 } else if let pfad = args.first, let d = FileManager.default.contents(atPath: pfad) {
     print(try schluessel(anlegen: false).signature(for: d).base64EncodedString())
 } else {
-    print("Aufruf: swift werkzeug/signieren.swift schluessel | <datei>"); exit(1)
+    print("Aufruf: swift scripts/sign.swift schluessel | <datei>"); exit(1)
 }

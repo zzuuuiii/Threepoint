@@ -1,0 +1,71 @@
+# Builds Threepoint on GitHub, checks it and publishes a release.
+# By hand: Actions > Release > Run workflow. Builds the version in Resources/Info.plist; publishes if "publish" is ticked.
+# Afterwards run ./sign.sh <tag> on the Mac with the key: installed copies only offer signed updates.
+# Changes on main and pull requests are only built and checked.
+#
+# Stays on macos-15 with its standard Xcode: a newer SDK would change how macOS draws the menus.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the release
+        type: boolean
+        default: false
+      notes:
+        description: Release notes
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version
+        id: plan
+        run: |
+          V=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "BUILD_DIR=$RUNNER_TEMP/build" >> "$GITHUB_ENV"
+
+      - name: May it be published?
+        if: inputs.publish
+        run: |
+          V="v${{ steps.plan.outputs.version }}"
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "Releases are only made from main"; exit 1; }
+          [ -n "$NOTES" ] || { echo "The release notes are missing"; exit 1; }
+          if git ls-remote --exit-code --tags origin "$V" >/dev/null; then echo "$V is out already: raise the version in Resources/Info.plist"; exit 1; fi
+
+      - name: Build
+        run: ./build.sh --no-install
+
+      - name: Test
+        run: scripts/check.sh
+
+      - name: Keep the build
+        uses: actions/upload-artifact@v7
+        with:
+          name: Threepoint-${{ steps.plan.outputs.version }}
+          path: |
+            ${{ runner.temp }}/build/Threepoint.dmg
+            ${{ runner.temp }}/build/Threepoint.zip
+          retention-days: 7
+
+      - name: Publish
+        if: inputs.publish
+        run: |
+          gh release create "v${{ steps.plan.outputs.version }}" "$BUILD_DIR/Threepoint.dmg" "$BUILD_DIR/Threepoint.zip" \
+            --title "Threepoint ${{ steps.plan.outputs.version }}" --notes "$NOTES" --target "$GITHUB_SHA"

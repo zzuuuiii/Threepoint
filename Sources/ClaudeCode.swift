@@ -27,8 +27,19 @@ enum ClaudeCode {
     private static var heiss: Set<String> = []
     private static var ganzGeprueft = Date.distantPast
 
+    /// Das erste Mal sofort, danach im Hintergrund: Hunderte Ordner auf dem Hauptthread ließen die Animation ruckeln.
+    /// Vereinigt statt ersetzt, weil der Beobachter inzwischen etwas gemeldet haben kann; Altes fällt beim Lesen heraus.
     private static func durchsuchen(_ jetzt: Date) {
+        let erstes = ganzGeprueft == .distantPast
         ganzGeprueft = jetzt
+        if erstes { heiss = frische(jetzt); return }
+        DispatchQueue.global(qos: .utility).async {
+            let neu = frische(jetzt)
+            DispatchQueue.main.async { heiss.formUnion(neu) }
+        }
+    }
+
+    private static func frische(_ jetzt: Date) -> Set<String> {
         let fm = FileManager.default
         var neu: Set<String> = []
         for wurzel in konfigOrdner {
@@ -40,7 +51,7 @@ enum ClaudeCode {
                 }
             }
         }
-        heiss = neu
+        return neu
     }
 
     /// Vom Beobachter: diese Dateien haben sich geändert. true, wenn es eine Sitzung außerhalb von T3 betrifft
@@ -226,10 +237,14 @@ enum ClaudeCode {
         var pids = [pid_t](repeating: 0, count: Int(n) + 32)
         let k = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
         var ordner: [String: Bool] = [:]
-        var name = [CChar](repeating: 0, count: 64)
+        var name = [CChar](repeating: 0, count: 64), programm = [CChar](repeating: 0, count: 4096)
         for pid in pids.prefix(Int(max(0, k))) where pid > 1 {
-            guard proc_name(pid, &name, UInt32(name.count)) > 0,
-                  ["claude", "node"].contains(String(cString: name)) else { continue }
+            guard proc_name(pid, &name, UInt32(name.count)) > 0 else { continue }
+            // Mit dem Installer von Anthropic heißt der Prozess wie seine Version (…/claude/versions/2.1.358)
+            if !["claude", "node"].contains(String(cString: name)) {
+                guard name[0] >= 48, name[0] <= 57, proc_pidpath(pid, &programm, UInt32(programm.count)) > 0,
+                      String(cString: programm).contains("/claude/versions/") else { continue }
+            }
             var info = proc_vnodepathinfo()
             let g = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout<proc_vnodepathinfo>.size))
             guard g > 0 else { continue }

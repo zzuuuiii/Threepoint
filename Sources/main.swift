@@ -7,11 +7,6 @@ import ServiceManagement
 // Läuft nichts, steht ein grauer Punkt da. Klick: immer dasselbe Menü, der Chat, der dich braucht, steht oben;
 // darunter die Einstellungen.
 
-/// Von Lattice installiert (eigener Ordner in Application Support)
-enum Lattice {
-    static let verwaltet = Bundle.main.bundlePath.contains("/Lattice/Apps.noindex/")
-}
-
 struct Eintrag {
     let id: String
     let titel: String
@@ -77,11 +72,9 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
     }
 
     func start() {
+        Net.removeOldFiles()
         // Autostart standardmäßig an, aber nur beim ersten Start: wer es im Menü ausschaltet, bleibt dabei
-        // In Lattice startet Lattice die App bei der Anmeldung und spielt die Updates ein
-        if Lattice.verwaltet {
-            try? SMAppService.mainApp.unregister()
-        } else if !UserDefaults.standard.bool(forKey: "autostartEingerichtet") {
+        if !UserDefaults.standard.bool(forKey: "autostartEingerichtet") {
             try? SMAppService.mainApp.register()
             UserDefaults.standard.set(true, forKey: "autostartEingerichtet")
         }
@@ -106,7 +99,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
             UserDefaults.standard.set(true, forKey: gefragt)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { ChatApps.freigabeAnfragen(einstellungen: false) }
         }
-        if !Lattice.verwaltet { updater.starten() }
+        updater.starten()
         chatApps.beiAenderung = { [weak self] in self?.aktualisieren() }
         aktualisieren()
         zeichnen()
@@ -429,7 +422,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         let upd = updater.neu.map { NSMenuItem(title: L("Update auf \($0.version) installieren", "Install update to \($0.version)"), action: #selector(updateInstallieren), keyEquivalent: "") }
             ?? NSMenuItem(title: L("Nach Updates suchen …", "Check for Updates…"), action: #selector(updateSuchen), keyEquivalent: "")
         upd.target = self
-        if !Lattice.verwaltet { m.addItem(upd) }
+        m.addItem(upd)
         m.addItem(.separator())
         m.addItem(NSMenuItem(title: L("Threepoint beenden", "Quit Threepoint"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         return m
@@ -439,9 +432,7 @@ final class Steuerung: NSObject, NSMenuDelegate, NSApplicationDelegate {
         let m = NSMenu()
         m.addItem(schalter(L("Töne", "Sounds"), an: Ton.an, #selector(toeneUmschalten)))
         m.addItem(schalter(L("Mac wach halten, solange ein Chat arbeitet", "Keep Mac awake while a chat is working"), an: wachHalten, #selector(wachUmschalten)))
-        if !Lattice.verwaltet {
-            m.addItem(schalter(L("Bei der Anmeldung starten", "Open at Login"), an: SMAppService.mainApp.status == .enabled, #selector(anmeldungUmschalten)))
-        }
+        m.addItem(schalter(L("Bei der Anmeldung starten", "Open at Login"), an: SMAppService.mainApp.status == .enabled, #selector(anmeldungUmschalten)))
         m.addItem(.separator())
         if TerminalSitzungen.claudeInstalliert || TerminalSitzungen.eingerichtet {
             let term = schalter(L("Claude Code: auch Rückfragen erkennen", "Claude Code: also detect questions"), an: TerminalSitzungen.eingerichtet, #selector(terminalUmschalten))
@@ -587,12 +578,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--kurz"), i + 1 < CommandLine.a
 }
 
 // Was Threepoint gerade sieht, aus allen Quellen (zum Prüfen): --zustand
-// Für Lattice: ob die Freigabe für Bedienungshilfen erteilt ist
-if CommandLine.arguments.contains("--check") {
-    print(ChatApps.freigegeben ? "Permission: yes" : "Permission: no")
-    exit(0)
-}
-
 if CommandLine.arguments.contains("--zustand") {
     let apps = ChatApps()
     _ = apps.lesen()

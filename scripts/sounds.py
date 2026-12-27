@@ -1,5 +1,5 @@
 # Synthesizes Threepoint's three sounds (soft mallet and bell tones) as WAV, then afconvert makes CAF.
-# Usage: python3 werkzeug/toene.py OUTPUT_DIR
+# Usage: python3 scripts/sounds.py OUTPUT_DIR
 import math, struct, sys, wave, os, subprocess
 R = 48000
 

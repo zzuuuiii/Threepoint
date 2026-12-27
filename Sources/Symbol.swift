@@ -117,16 +117,6 @@ struct Morph {
               r: max(0, l(a.r, b.r, form)), a: l(a.a, b.a, form), streck: max(0.3, l(a.streck, b.streck, form)), z: l(a.z, b.z, form))
     }
 
-    /// Denken als Laufband: die Punkte gleiten gleichmäßig nach rechts, am
-    /// Rand werden sie kleiner und blenden aus, links kommt der nächste herein
-    private static func laufband(_ t: Double) -> [Punkt] {
-        mitVerborgenen((0..<3).map { i in
-            let x = (t / 1.8 * 7 + Double(i) * 7).truncatingRemainder(dividingBy: 21) + 0.5
-            let rand = CGFloat(max(0, min(1, min(x - 0.5, 21.5 - x) / 4)))
-            return Punkt(p: CGPoint(x: CGFloat(x), y: mitte.y), r: radius * rand, a: rand)
-        })
-    }
-
     /// Denken als Schimmer: drei ruhige Punkte, ein Lichtschein wandert von links
     /// nach rechts und wieder zurück und lässt sie nacheinander heller und etwas größer werden
     private static func schimmer(_ t: Double) -> [Punkt] {
