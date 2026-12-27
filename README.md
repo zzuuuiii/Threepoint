@@ -58,7 +58,7 @@ Nothing leaves your Mac except the update check against GitHub. Threepoint reads
 ./build.sh --no-install   # build only, also creates Threepoint.dmg
 ```
 
-Needs only the Command Line Tools. The app icon is compiled beforehand from `Resources/Symbol.icon` with `scripts/icon.sh` (needs Xcode 26 or later). Releases are built on GitHub (`.github/workflows/release.yml`), then `./sign.sh <tag>` signs the update.
+Needs only the Command Line Tools. The app icon is compiled beforehand from `Resources/Symbol.icon` with `scripts/icon.sh` (needs Xcode 26 or later). Releases are built and signed on GitHub (`.github/workflows/release.yml`).
 
 ## License
 

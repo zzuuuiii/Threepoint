@@ -5,7 +5,7 @@ import CryptoKit
 /// Wunsch, ersetzt die alte App (ohne Papierkorb) und startet die neue an derselben Stelle (die Hooks bleiben gültig).
 final class Updater {
     static let repo = "zzuuuiii/Threepoint"
-    /// Öffentlicher Teil des Update-Schlüssels (scripts/sign.swift). Nur damit signierte Downloads werden installiert.
+    /// Öffentlicher Teil des Update-Schlüssels (scripts/update-key.swift). Nur damit signierte Downloads werden installiert.
     static let schluessel = "xeshd3syiVaVZ6vmi+ikHh3ntqGhyoboi9WD+dxCE0k="
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
@@ -126,7 +126,7 @@ final class Updater {
 
         let zip = tmp.appendingPathComponent("Threepoint.zip")
         guard let d = laden(r.zip), let s = laden(r.signatur) else { throw Fehler(L("Download fehlgeschlagen.", "Download failed.")) }
-        // Nur installieren, was mit dem Update-Schlüssel signiert ist (schützt auch, falls das GitHub-Konto übernommen wird)
+        // Nur installieren, was mit dem Update-Schlüssel signiert ist
         guard let roh = Data(base64Encoded: schluessel), let k = try? Curve25519.Signing.PublicKey(rawRepresentation: roh),
               let sig = Data(base64Encoded: String(decoding: s, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
               k.isValidSignature(sig, for: d) else {

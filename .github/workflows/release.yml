@@ -1,14 +1,14 @@
-# Builds Threepoint on GitHub, checks it and publishes a release.
-# By hand: Actions > Release > Run workflow. Builds the version in Resources/Info.plist; publishes if "publish" is ticked.
-# Afterwards run ./sign.sh <tag> on the Mac with the key: installed copies only offer signed updates.
-# Changes on main and pull requests are only built and checked.
+# Builds the app on GitHub, signs it, checks it and publishes a release. The same file in all apps, see app.conf.
+# By hand: ./release.sh, or Actions > Release > Run workflow. Without "publish" everything runs except the last step.
+# Pull requests are only built and checked.
 #
-# Stays on macos-15 with its standard Xcode: a newer SDK would change how macOS draws the menus.
+# The keys are secrets of the environment "release", which only the branch main can use:
+#   SIGNING_KEYCHAIN  keychain with the certificate (base64), its password is empty
+#   UPDATE_KEY        key for the update signature (only with UPDATE_SIGNATURE=yes)
+# Only the step "Sign" gets them. It runs on a machine of its own, after the build and before the disk image is made.
 name: Release
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -22,50 +22,129 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: macos-15
-    timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ github.token }}
-      NOTES: ${{ inputs.notes }}
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      name: ${{ steps.app.outputs.name }}
+      runner: ${{ steps.app.outputs.runner }}
+      version: ${{ steps.app.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Version
-        id: plan
+      - name: App
+        id: app
         run: |
-          V=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Resources/Info.plist)
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "BUILD_DIR=$RUNNER_TEMP/build" >> "$GITHUB_ENV"
+          set -euo pipefail
+          {
+            echo "name=$(sed -n 's/^NAME=//p' app.conf)"
+            echo "runner=$(sed -n 's/^RUNNER=//p' app.conf | cut -d' ' -f1)"
+            echo "version=$(python3 -c 'import plistlib; print(plistlib.load(open("Resources/Info.plist", "rb"))["CFBundleShortVersionString"])')"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: May it be published?
         if: inputs.publish
+        env:
+          TAG: v${{ steps.app.outputs.version }}
+          NOTES: ${{ inputs.notes }}
         run: |
-          V="v${{ steps.plan.outputs.version }}"
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "Releases are only made from main"; exit 1; }
           [ -n "$NOTES" ] || { echo "The release notes are missing"; exit 1; }
-          if git ls-remote --exit-code --tags origin "$V" >/dev/null; then echo "$V is out already: raise the version in Resources/Info.plist"; exit 1; fi
+          if git ls-remote --exit-code --tags origin "$TAG" >/dev/null; then echo "$TAG is out already: raise the version in Resources/Info.plist"; exit 1; fi
+
+  build:
+    needs: plan
+    runs-on: ${{ needs.plan.outputs.runner }}
+    timeout-minutes: 30
+    env:
+      NAME: ${{ needs.plan.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
 
       - name: Build
-        run: ./build.sh --no-install
+        run: |
+          echo "BUILD_DIR=$RUNNER_TEMP/build" >> "$GITHUB_ENV"
+          /usr/libexec/PlistBuddy -c "Set CFBundleVersion $((100 + GITHUB_RUN_NUMBER))" Resources/Info.plist
+          BUILD_DIR="$RUNNER_TEMP/build" ./build.sh --no-install
 
       - name: Test
-        run: scripts/check.sh
+        run: |
+          scripts/check.sh
+          if [ -x scripts/test.sh ]; then scripts/test.sh; fi
+          ditto -c -k --keepParent "$BUILD_DIR/$NAME.app" "$RUNNER_TEMP/unsigned.zip"
 
-      - name: Keep the build
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: Threepoint-${{ steps.plan.outputs.version }}
+          name: unsigned
+          path: ${{ runner.temp }}/unsigned.zip
+          retention-days: 1
+
+  release:
+    needs: [plan, build]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+    env:
+      NAME: ${{ needs.plan.outputs.name }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: ${{ runner.temp }}/unsigned
+
+      - name: Sign
+        env:
+          SIGNING_KEYCHAIN: ${{ secrets.SIGNING_KEYCHAIN }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/build"; mkdir -p "$B"; echo "BUILD_DIR=$B" >> "$GITHUB_ENV"
+          ditto -x -k "$RUNNER_TEMP/unsigned/unsigned.zip" "$B"
+          ID=$(sed -n 's/^CERTIFICATE=//p' app.conf | cut -d' ' -f1)
+          if [ -n "$ID" ]; then
+            [ -n "$SIGNING_KEYCHAIN" ] || { echo "SIGNING_KEYCHAIN is missing"; exit 1; }
+            K="$RUNNER_TEMP/signing.keychain-db"
+            trap 'rm -f "$K"' EXIT
+            printf %s "$SIGNING_KEYCHAIN" | base64 --decode > "$K"
+            security unlock-keychain -p "" "$K"
+            export SIGN_KEYCHAIN="$K" SIGN_IDENTITY="$ID"
+          fi
+          scripts/sign.sh "$B/$NAME.app"
+
+      - name: Disk image and check
+        run: |
+          scripts/dmg.sh "$BUILD_DIR/$NAME.app"
+          scripts/check.sh --release
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-${{ env.VERSION }}
           path: |
-            ${{ runner.temp }}/build/Threepoint.dmg
-            ${{ runner.temp }}/build/Threepoint.zip
+            ${{ runner.temp }}/build/*.dmg
+            ${{ runner.temp }}/build/*.zip
+            ${{ runner.temp }}/build/*.sig
           retention-days: 7
 
       - name: Publish
         if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
         run: |
-          gh release create "v${{ steps.plan.outputs.version }}" "$BUILD_DIR/Threepoint.dmg" "$BUILD_DIR/Threepoint.zip" \
-            --title "Threepoint ${{ steps.plan.outputs.version }}" --notes "$NOTES" --target "$GITHUB_SHA"
+          set -euo pipefail
+          cd "$BUILD_DIR"; shopt -s nullglob
+          {
+            printf '%s\n\n' "$NOTES"
+            echo "Install: open $NAME.dmg and drag $NAME to Applications. First launch: System Settings > Privacy & Security > Open Anyway. If you already have $NAME, use its built-in update."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" "$NAME.dmg" *.zip *.sig -R "$GITHUB_REPOSITORY" \
+            --title "$NAME $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --target "$GITHUB_SHA"
